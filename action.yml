@@ -1,0 +1,114 @@
+name: 'Syzygy Oracle Hardening & PQC Audit'
+description: 'Zero-dependency Post-Quantum & Multi-Cloud Oracle Database (11g–26ai) security auditor, PQC-HNDL-RADAR detector, SARIF 2.1.0 Code Scanning, and CycloneDX 1.6 DB-CBOM generator.'
+author: 'Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  path:
+    description: 'Directory or file path containing Oracle configs, SQL snapshots, or IaC manifests to audit'
+    required: false
+    default: '.'
+  oracle-version:
+    description: 'Target Oracle Database version (11g, 12c, 18c, 19c, 21c, 23ai, 26ai, or auto)'
+    required: false
+    default: 'auto'
+  topology:
+    description: 'Target deployment topology (onprem-linux, aws-rds-oracle, oci-autonomous, exadata-exascale, kubernetes-oraoperator, etc., or auto)'
+    required: false
+    default: 'auto'
+  pqc-mode:
+    description: 'Post-Quantum TLS key exchange policy mode (hybrid, pure-ml-kem, or classical-audit)'
+    required: false
+    default: 'hybrid'
+  sarif-output:
+    description: 'Output file path for SARIF 2.1.0 report'
+    required: false
+    default: 'syzygy-oracle-hardening.sarif'
+  cbom-output:
+    description: 'Output file path for CycloneDX 1.6 DB-CBOM JSON'
+    required: false
+    default: 'syzygy-oracle-cbom-1.6.json'
+  fail-on:
+    description: 'Fail the action with exit code 2 if findings meet or exceed severity (critical, high, medium, low, none)'
+    required: false
+    default: 'critical'
+
+outputs:
+  sarif-path:
+    description: 'Path to the generated SARIF 2.1.0 file'
+    value: ${{ steps.oracle_audit.outputs.sarif_path }}
+  cbom-path:
+    description: 'Path to the generated CycloneDX 1.6 DB-CBOM JSON file'
+    value: ${{ steps.oracle_audit.outputs.cbom_path }}
+  findings-count:
+    description: 'Total number of security findings detected'
+    value: ${{ steps.oracle_audit.outputs.findings_count }}
+  critical-count:
+    description: 'Number of CRITICAL severity findings'
+    value: ${{ steps.oracle_audit.outputs.critical_count }}
+  high-count:
+    description: 'Number of HIGH severity findings'
+    value: ${{ steps.oracle_audit.outputs.high_count }}
+  hardening-score:
+    description: 'Computed Oracle Hardening Score (0-100)'
+    value: ${{ steps.oracle_audit.outputs.hardening_score }}
+  pqc-readiness-score:
+    description: 'Computed Post-Quantum Readiness Score (0-100)'
+    value: ${{ steps.oracle_audit.outputs.pqc_readiness_score }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run Syzygy Oracle Hardening Audit & CycloneDX 1.6 DB-CBOM
+      id: oracle_audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_VERSION: ${{ inputs.oracle-version }}
+        INPUT_TOPOLOGY: ${{ inputs.topology }}
+        INPUT_PQC_MODE: ${{ inputs.pqc-mode }}
+        INPUT_SARIF: ${{ inputs.sarif-output }}
+        INPUT_CBOM: ${{ inputs.cbom-output }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        CLI_BIN: ${{ github.action_path }}/bin/syzygy-oracle-hardening.mjs
+      run: |
+        set -euo pipefail
+        AUDIT_EXIT=0
+        node "$CLI_BIN" audit "$INPUT_PATH" \
+          --version "$INPUT_VERSION" \
+          --topology "$INPUT_TOPOLOGY" \
+          --pqc-mode "$INPUT_PQC_MODE" \
+          --format sarif \
+          --out "$INPUT_SARIF" \
+          --fail-on "$INPUT_FAIL_ON" || AUDIT_EXIT=$?
+
+        node "$CLI_BIN" cbom "$INPUT_PATH" \
+          --version "$INPUT_VERSION" \
+          --topology "$INPUT_TOPOLOGY" \
+          --out "$INPUT_CBOM"
+
+        node -e '
+          const fs = require("node:fs");
+          const sarif = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          const cbom = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const results = sarif.runs?.[0]?.results || [];
+          const crit = results.filter((r) => r.properties?.severity === "CRITICAL").length;
+          const high = results.filter((r) => r.properties?.severity === "HIGH").length;
+          const out = [
+            `sarif_path=${process.argv[1]}`,
+            `cbom_path=${process.argv[2]}`,
+            `findings_count=${results.length}`,
+            `critical_count=${crit}`,
+            `high_count=${high}`,
+            `hardening_score=${cbom.syzygyAuditSummary?.hardeningScore ?? 100}`,
+            `pqc_readiness_score=${cbom.syzygyAuditSummary?.quantumReadinessScore ?? 100}`,
+          ].join("\n") + "\n";
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+        ' "$INPUT_SARIF" "$INPUT_CBOM"
+
+        if [ "$AUDIT_EXIT" -ne 0 ]; then
+          echo "Syzygy Oracle Hardening exceeded --fail-on=$INPUT_FAIL_ON threshold (exit $AUDIT_EXIT)."
+          exit "$AUDIT_EXIT"
+        fi

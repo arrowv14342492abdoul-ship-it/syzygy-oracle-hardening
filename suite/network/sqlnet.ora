@@ -1,0 +1,104 @@
+# ==============================================================================
+# SPDX-License-Identifier: Apache-2.0
+# Oracle Net Services Hardened Configuration (sqlnet.ora)
+# Universal Suite: Oracle Database 19c (19.32+), 21c, 23ai, and AI Database 26ai
+# Maintainers: Syzygy Holdings B.V. (Standalone EU Entity)
+#              Syzygy Defense, Inc. (Standalone US Entity)
+# References: CIS Oracle Database 19c Benchmark v2.0.0 (Sec 4.4, 4.5, 4.6)
+#             Oracle 26ai & 19.32 Next-Gen Cryptographic Provider (FIPS 140-3)
+#             NIST FIPS 203 (ML-KEM) / CNSA 2.0 Transport Security
+# ==============================================================================
+# CRITICAL ARCHITECTURAL PARITY NOTICE:
+#   Oracle TNS Listener (tnslsnr) does NOT read sqlnet.ora! Every TLS 1.3 and
+#   PQC parameter below (TLS_VERSION, TLS_CIPHER_SUITES, TLS_KEY_EXCHANGE_GROUPS,
+#   WALLET_ROOT, SSL_CLIENT_AUTHENTICATION) MUST ALSO be duplicated in
+#   network/listener.ora to prevent silent downgrade to classical TLS 1.2 ECDHE.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Post-Quantum Transport Layer Security (TLS 1.3 + Hybrid ML-KEM)
+# Enforces Oracle 26ai & 19.32 native PQC TLS 1.3 over TCPS (Port 2484) with
+# mutual TLS (mTLS) and strict Distinguished Name (DN) verification.
+#
+# WARNING (TLS 1.2 FALLBACK): Do NOT downgrade TLS_VERSION to 1.2. TLS 1.2 does
+# not support ML-KEM post-quantum hybrid key exchange and falls back to classical
+# ECDHE, exposing recorded database traffic to Harvest Now, Decrypt Later (HNDL).
+# ------------------------------------------------------------------------------
+TLS_VERSION = 1.3
+SSL_VERSION = 1.3
+TLS_CIPHER_SUITES = (TLS_AES_256_GCM_SHA384)
+SSL_CIPHER_SUITES = (TLS_AES_256_GCM_SHA384)
+
+# Oracle 26ai & 19.32 Next-Gen Cryptographic Provider PQC Key Exchange:
+#   - hybrid : Hybrid ML-KEM + classical ECDHE (X25519MLKEM768 / SecP384r1MLKEM1024)
+#   - pqc    : Pure ML-KEM (for air-gapped SCIF / CNSA 2.0-only enclaves)
+TLS_KEY_EXCHANGE_GROUPS = hybrid
+
+SSL_CLIENT_AUTHENTICATION = TRUE
+SSL_SERVER_DN_MATCH = ON
+
+# Modern Oracle 19c+ / 26ai Unified Wallet Hierarchy (replaces legacy WALLET_LOCATION)
+WALLET_ROOT = /opt/oracle/admin/orcl/wallet_root
+
+# ------------------------------------------------------------------------------
+# 2. Password Verifier Protocol Floor (CIS 19c v2.0.0)
+# Enforces 12C SHA-512 password verifiers exclusively; rejects weak 10G/11G hashes.
+# ------------------------------------------------------------------------------
+SQLNET.ALLOWED_LOGON_VERSION_SERVER = 12a
+SQLNET.ALLOWED_LOGON_VERSION_CLIENT = 12a
+
+# ------------------------------------------------------------------------------
+# 3. Native Network Encryption (NNE) - Defense-in-Depth Fallback Only
+# WARNING (CLASSICAL DH - NOT QUANTUM-SAFE): Oracle Native Network Encryption
+# (NNE) relies on classical Diffie-Hellman key exchange and is NOT quantum-safe.
+# All sensitive production traffic MUST traverse TCPS (Port 2484) with TLS 1.3
+# and TLS_KEY_EXCHANGE_GROUPS = hybrid. NNE is retained strictly as defense-in-depth
+# so any accidental internal TCP connection cannot transmit cleartext.
+# ------------------------------------------------------------------------------
+SQLNET.ENCRYPTION_SERVER = REQUIRED
+SQLNET.ENCRYPTION_TYPES_SERVER = (AES256, AES192)
+
+SQLNET.ENCRYPTION_CLIENT = REQUIRED
+SQLNET.ENCRYPTION_TYPES_CLIENT = (AES256, AES192)
+
+# ------------------------------------------------------------------------------
+# 4. Cryptographic Checksumming (Integrity Protection)
+# Enforce SHA-512 / SHA-384 / SHA-256 for packet integrity validation.
+# Prevents man-in-the-middle (MitM) replay and packet tampering attacks.
+# ------------------------------------------------------------------------------
+SQLNET.CRYPTO_CHECKSUM_SERVER = REQUIRED
+SQLNET.CRYPTO_CHECKSUM_TYPES_SERVER = (SHA512, SHA384, SHA256)
+
+SQLNET.CRYPTO_CHECKSUM_CLIENT = REQUIRED
+SQLNET.CRYPTO_CHECKSUM_TYPES_CLIENT = (SHA512, SHA384, SHA256)
+
+# ------------------------------------------------------------------------------
+# 5. Connection Timeout, Anti-Denial-of-Service & Keep-Alive Controls
+# ------------------------------------------------------------------------------
+# Inbound connect timeout limits initial handshake to 10 seconds (CIS Sec 4.5)
+SQLNET.INBOUND_CONNECT_TIMEOUT = 10
+
+# Dead Connection Detection (DCD): probe client every 10 minutes (CIS Sec 4.6)
+SQLNET.EXPIRE_TIME = 10
+
+# Socket read/write timeout thresholds (in seconds)
+SQLNET.SEND_TIMEOUT = 30
+SQLNET.RECV_TIMEOUT = 30
+
+# ------------------------------------------------------------------------------
+# 6. Client IP Filtering (Valid Node Checking)
+# Restrict client connection requests at the transport level to designated CIDRs.
+# ------------------------------------------------------------------------------
+TCP.VALIDNODE_CHECKING = YES
+TCP.INVITED_NODES = (127.0.0.1, localhost, 10.10.1.0/24, 10.10.2.0/24)
+TCP.EXCLUDED_NODES = ()
+
+# ------------------------------------------------------------------------------
+# 7. Diagnostic Logging and Tracing Restrictions
+# Restrict client-side trace files from exposing sensitive SQL or parameters.
+# ------------------------------------------------------------------------------
+DIAG_ADR_ENABLED = ON
+LOG_DIRECTORY_SERVER = /opt/oracle/diag/tnslsnr/dbnode1/sqlnet
+LOG_FILE_SERVER = sqlnet_secure.log
+TRACE_LEVEL_SERVER = OFF
+TRACE_LEVEL_CLIENT = OFF

@@ -1,0 +1,74 @@
+# ==============================================================================
+# Oracle Emergency RMAN Point-In-Time Recovery (PITR) from Immutable WORM Storage
+# Execution Window: Phase 3 Restoration (< 120 Minutes from Alert)
+# Target: Restores and recovers the database from write-once immutable storage
+#         (AWS S3 Glacier Vault in Compliance Mode, OCI WORM, or ZDLRA)
+#         following complete storage loss or ransomware encryption of local LUNs.
+# References: Oracle Database Backup and Recovery Reference (RMAN PITR)
+# ==============================================================================
+
+# Ensure RMAN exits immediately on critical channel or execution error
+SET ECHO ON;
+
+# ------------------------------------------------------------------------------
+# Phase 1: Environment & Channel Allocation
+# Targets immutable WORM backup storage via Secure Backup (SBT_TAPE)
+# ------------------------------------------------------------------------------
+RUN {
+  # Allocate parallel recovery channels targeting cloud WORM storage
+  ALLOCATE CHANNEL ch01 DEVICE TYPE sbt
+    PARMS='SBT_LIBRARY=/opt/oracle/lib/libra.so,ENV=(RA_WALLET=location=file:/opt/oracle/admin/orcl/wallet,S3_OBJECT_LOCK=COMPLIANCE)';
+  ALLOCATE CHANNEL ch02 DEVICE TYPE sbt
+    PARMS='SBT_LIBRARY=/opt/oracle/lib/libra.so,ENV=(RA_WALLET=location=file:/opt/oracle/admin/orcl/wallet,S3_OBJECT_LOCK=COMPLIANCE)';
+  ALLOCATE CHANNEL ch03 DEVICE TYPE sbt
+    PARMS='SBT_LIBRARY=/opt/oracle/lib/libra.so,ENV=(RA_WALLET=location=file:/opt/oracle/admin/orcl/wallet,S3_OBJECT_LOCK=COMPLIANCE)';
+  ALLOCATE CHANNEL ch04 DEVICE TYPE sbt
+    PARMS='SBT_LIBRARY=/opt/oracle/lib/libra.so,ENV=(RA_WALLET=location=file:/opt/oracle/admin/orcl/wallet,S3_OBJECT_LOCK=COMPLIANCE)';
+
+  # ----------------------------------------------------------------------------
+  # Phase 2: Define Point-In-Time Target
+  # Recover to timestamp immediately preceding the confirmed attack vector
+  # (Can be substituted with SCN: SET UNTIL SCN 128945672;)
+  # ----------------------------------------------------------------------------
+  SET UNTIL TIME "TO_DATE('2026-10-24 00:45:00', 'YYYY-MM-DD HH24:MI:SS')";
+
+  # ----------------------------------------------------------------------------
+  # Phase 3: Restore Controlfile & Mount (if local control files were encrypted)
+  # ----------------------------------------------------------------------------
+  # RESTORE CONTROLFILE FROM AUTOBACKUP;
+  # ALTER DATABASE MOUNT;
+
+  # ----------------------------------------------------------------------------
+  # Phase 4: Full Database Restore & Media Recovery from WORM Backups
+  # ----------------------------------------------------------------------------
+  # RESTORING DATAFILES FROM IMMUTABLE WORM STORAGE
+  RESTORE DATABASE;
+
+  # APPLYING REDO LOGS AND ARCHIVELOGS UP TO PITR TARGET
+  RECOVER DATABASE;
+
+  # Release tape/cloud channels
+  RELEASE CHANNEL ch01;
+  RELEASE CHANNEL ch02;
+  RELEASE CHANNEL ch03;
+  RELEASE CHANNEL ch04;
+}
+
+# ------------------------------------------------------------------------------
+# Phase 5: Open Database with RESETLOGS
+# Creates a new database incarnation after successful point-in-time recovery.
+# ------------------------------------------------------------------------------
+ALTER DATABASE OPEN RESETLOGS;
+
+# ------------------------------------------------------------------------------
+# Phase 6: Post-Recovery Validation
+# Scan entire database for physical and logical block corruptions.
+# ------------------------------------------------------------------------------
+RUN {
+  ALLOCATE CHANNEL ch_val DEVICE TYPE DISK;
+  VALIDATE DATABASE CHECK LOGICAL;
+  RELEASE CHANNEL ch_val;
+}
+
+# Report any identified corruptions (expected: 0 rows)
+# SELECT * FROM v$database_block_corruption;

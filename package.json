@@ -1,0 +1,68 @@
+{
+  "name": "@syzygy-pqc/oracle-hardening",
+  "version": "2.0.0",
+  "description": "Zero-dependency Post-Quantum & Multi-Cloud Oracle Database (11g–26ai) security auditor, PQC-HNDL-RADAR detector, TOPO-GUARD hardening pack compiler, AI-VECTOR-SHIELD & ORDS guard, SARIF 2.1.0 & CycloneDX 1.6 DB-CBOM generator.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)",
+  "homepage": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-oracle-hardening#readme",
+  "bugs": {
+    "url": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-oracle-hardening/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arrowv14342492abdoul-ship-it/syzygy-oracle-hardening.git"
+  },
+  "bin": {
+    "syzygy-oracle-hardening": "./bin/syzygy-oracle-hardening.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "action.yml",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "oracle",
+    "oracle-database",
+    "oracle-19c",
+    "oracle-23ai",
+    "oracle-26ai",
+    "pqc",
+    "post-quantum",
+    "ml-kem",
+    "ml-dsa",
+    "cnsa-2.0",
+    "cis-benchmark",
+    "disa-stig",
+    "dora",
+    "nis2",
+    "sarif",
+    "cbom",
+    "cyclonedx",
+    "sql-firewall",
+    "ai-vector-search",
+    "ords",
+    "aws-rds",
+    "oci-autonomous",
+    "exadata",
+    "oraoperator",
+    "zero-dependency"
+  ],
+  "scripts": {
+    "test": "node --test test/oracleHardening.test.mjs"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}

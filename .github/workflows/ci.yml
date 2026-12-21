@@ -1,0 +1,39 @@
+name: SYZ-ORACLE-SHIELD CI (Zero-Dep CLI + 185-Check Suite)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run @syzygy-pqc/oracle-hardening zero-dep unit tests (27/27)
+        run: node --test test/oracleHardening.test.mjs
+
+      - name: Run Universal 7-Version x 12-Topology Hardening Suite Verifier (185/185)
+        run: python3 suite/verification/verify_oracle_hardening.py
+
+      - name: Smoke-test TOPO-GUARD pack compiler, SARIF 2.1.0 & CycloneDX 1.6 DB-CBOM
+        run: |
+          mkdir -p /tmp/ci-smoke
+          node bin/syzygy-oracle-hardening.mjs generate --version 26ai --topology aws-rds-oracle --out /tmp/ci-smoke/rds-26ai
+          node bin/syzygy-oracle-hardening.mjs generate --version 26ai --topology onprem-linux --out /tmp/ci-smoke/onprem-26ai
+          node bin/syzygy-oracle-hardening.mjs audit /tmp/ci-smoke/onprem-26ai --version 26ai --format sarif --out /tmp/ci-smoke/results.sarif
+          node bin/syzygy-oracle-hardening.mjs cbom /tmp/ci-smoke/onprem-26ai --version 26ai --out /tmp/ci-smoke/db-cbom.json
+          node bin/syzygy-oracle-hardening.mjs pqc-check /tmp/ci-smoke/onprem-26ai --version 26ai
