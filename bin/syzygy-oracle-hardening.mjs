@@ -1,20 +1,19 @@
 #!/usr/bin/env node
 /**
- * @fileoverview Executable CLI for @syzygy-pqc/oracle-hardening v2.0.0.
+ * @fileoverview Executable CLI for @syzygy-pqc/oracle-hardening v3.0.0.
  * Zero external dependencies — pure Node.js (>=18) ESM built-ins only.
  *
- * Subcommands:
- *   audit [path]      Full 69-rule deterministic Oracle security & PQC audit
- *   generate          Compile TOPO-GUARD version- & topology-exact hardening pack
- *   pqc-check [path]  Focused PQC-HNDL-RADAR detector (ML-KEM / TLS 1.3 / NNE / TDE)
- *   cbom [path]       Generate CycloneDX 1.6 DB-CBOM with cryptoProperties
- *   emergency         Generate topology-safe RANSOM-BREAKER containment & WORM RMAN PITR playbook
- *   collect-sql       Generate 100% read-only SQL*Plus / SQLcl JSON snapshot collector
+ * 17 Canonical Subcommands (7 preserved v2.0 + 10 v3.0 pillar verbs) + thin aliases:
+ *   v2.0: audit, generate, pqc-check, cbom, emergency, collect-sql, list-rules
+ *   v3.0: probe, airbag, trust-scan, receipt, attack-path, ai-shield, parity,
+ *         migrate-rds-custom, ransom-audit, simulate
+ *   Aliases: wallet-audit, sign-receipt, verify-receipt, disclose, verify-disclosure,
+ *            cbac-audit, sqlfw-forge, mle-audit, policy-sat, tde-lineage, fence, pqc-interop
  *
- * Exit codes:
- *   0  Success (or audit findings below --fail-on threshold)
- *   1  Invalid arguments or runtime error
- *   2  Audit or PQC-HNDL-RADAR findings exceeded --fail-on severity threshold
+ * Exit codes (uniform across all subcommands):
+ *   0  Success (or findings below --fail-on threshold / valid cryptographic receipt or proof)
+ *   1  Invalid arguments, IO error, or runtime error
+ *   2  Findings >= --fail-on severity threshold OR cryptographic receipt/disclosure verification failed
  *
  * Copyright 2026 Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity).
  * Licensed under the Apache License, Version 2.0.
@@ -38,49 +37,77 @@ import {
   formatMarkdownReport,
   formatSarif210,
   formatCycloneDx16Cbom,
+  runLiveWireProbe,
+  compileLegacyAirbag,
+  compileFips1403WalletMigration,
+  inspectPkcs12Wallet,
+  scanTrustStores,
+  signReceipt,
+  verifyReceipt,
+  createSelectiveDisclosure,
+  verifySelectiveDisclosure,
+  scanRepoOracleDrivers,
+  evaluatePqcInteropMatrix,
+  runAttackPathAnalysis,
+  analyzeCbacAndInheritHijacks,
+  exportAttackGraphFormat,
+  runAiAgentShieldAudit,
+  runCrossTopologyParity,
+  analyzeTdeGroverLineage,
+  evaluateSovereignMeshFence,
+  compileRdsCustomMigration,
+  auditRansomBreakerV3,
+  simulateHardeningBlastRadius,
 } from '../src/index.mjs';
 
 const HELP_TEXT = `${PACKAGE_NAME} v${PACKAGE_VERSION}
-Zero-dependency Post-Quantum & Multi-Cloud Oracle Database (11g–26ai) Security CLI
+Zero-dependency Post-Quantum, Multi-Cloud & AI Oracle Database (11g–26ai) Security CLI
 ${PACKAGE_AUTHOR} | Apache-2.0 License
+7 Versions · 20 Topologies · 179 Rules · 16 CVEs · 14 Compliance Frameworks
 
 USAGE:
-  syzygy-oracle-hardening <subcommand> [path] [options]
+  syzygy-oracle-hardening <subcommand> [path|target] [options]
 
-SUBCOMMANDS:
-  audit [path]      Run full 69-rule Oracle hardening audit (default path: .)
-  generate          Compile TOPO-GUARD hardening pack (SQL + IaC/ORA + SHA-512/SHA3-512 manifest)
-  pqc-check [path]  Run focused PQC-HNDL-RADAR scan (drift, TLS 1.2, NNE DH, ML-KEM, TDE, 10G)
-  cbom [path]       Emit CycloneDX 1.6 Cryptographic Bill of Materials (DB-CBOM)
-  emergency         Generate RANSOM-BREAKER emergency containment & WORM RMAN PITR playbook
-  collect-sql       Emit 100% read-only SQL*Plus / SQLcl JSON snapshot collector
-  list-rules        List all 69 deterministic audit rules
+CORE SUBCOMMANDS (7):
+  audit [path]          Run full 179-rule Oracle security & PQC audit (default path: .)
+  generate              Compile TOPO-GUARD 7V x 20T hardening pack + SHA-512/SHA3-512 manifest
+  pqc-check [path]      Run focused PQC-HNDL-RADAR scan (ML-KEM, TLS 1.2, NNE, TDE, 10G, CSPU)
+  cbom [path]           Emit CycloneDX 1.6 DB-CBOM with cryptoProperties & 4-plane Mosca HNDL
+  emergency             Generate topology-safe RANSOM-BREAKER v3 containment & WORM PITR playbook
+  collect-sql           Emit 100% read-only SQL*Plus/SQLcl JSON collector v3 (zero ORA-00942)
+  list-rules            List all 179 deterministic audit rules across 12 categories
 
-OPTIONS:
+V3.0 PILLAR SUBCOMMANDS (10):
+  probe <target>        Live non-destructive RFC 8446 ML-KEM HRR, 2-seg MSS, ezTLS, safe XDB & ORDS/MCP prober
+  airbag                Compile LEGACY-AIRBAG v3 CMAN 26ai / Sidecar ML-KEM-1024 bridge
+  trust-scan <path>     Binary JKS/PKCS#12 trust-store (eMudhra CVE-2026-114820) & passwordless wallet audit
+  receipt <action>      Dual-PQC/Ed25519 receipt & Merkle ZK disclosure (sign|verify|disclose|verify-disclosure)
+  attack-path <path>    5-tier ORACLE-PATHFINDER Yen's K-shortest + Dinic Min-Cut & CBAC hijack solver
+  ai-shield <path>      AI Vector/GraphRAG/Iceberg, DeepSec/MCP, SQL Firewall, MLE JS/Wasm & Policy-SAT audit
+  parity <path>         Cross-topology parity diff, TDE Grover DAG (--target-fips140-3) & residency (--policy)
+  migrate-rds-custom    AWS RDS Custom (March 31 2027 EOS) zero-trust & Sept 4 2026 licensing migration compiler
+  ransom-audit <path>   ZDLRA Cyber Vault, IRE, H.A.R.D., ExaDB-C@C OpCtl & DORA Art. 11/12 clean-room prover
+  simulate <path>       PREFLIGHT-BLASTSIM 3-wave canary simulator + polyglot Oracle driver interop (--apps)
+
+THIN ALIASES:
+  wallet-audit -> trust-scan | sign-receipt, verify-receipt, disclose, verify-disclosure -> receipt
+  cbac-audit -> attack-path | sqlfw-forge, mle-audit, policy-sat -> ai-shield
+  tde-lineage, fence -> parity | pqc-interop -> simulate
+
+COMMON OPTIONS:
   --version, --oracle-version <ver>   Oracle version: ${Object.keys(ORACLE_VERSIONS).join(', ')} (or auto)
-  --topology <topo>                   Topology: ${Object.keys(DEPLOYMENT_TOPOLOGIES).join(', ')}
-  --pqc-mode <mode>                   PQC mode: hybrid | pure-ml-kem | classical-audit (default: hybrid)
-  --format <fmt>                      Output format: text | json | markdown | sarif | cbom
-  --out <path>                        Write output file (or directory for generate/emergency)
+  --topology <topo>                   20 topologies: ${Object.keys(DEPLOYMENT_TOPOLOGIES).join(', ')}
+  --pqc-mode <mode>                   hybrid | pure-ml-kem | classical-audit (default: hybrid)
+  --format <fmt>                      text | json | markdown | sarif | cbom | mermaid | dot
+  --out <path>                        Write output file (or directory for pack generators)
   --fail-on <sev>                     Exit code 2 if finding >= critical | high | medium | low | none
-  --db-name <name>                    Target database name for generated scripts (default: ORCL)
-  --listener <name>                   Listener name for listener.ora (default: LISTENER)
-  --wallet-root <dir>                 WALLET_ROOT path for generated configs
   --json                              Print JSON output to stdout
   -V, --cli-version                   Print CLI version
   -h, --help                          Show this help message
-
-EXAMPLES:
-  syzygy-oracle-hardening audit ./oracle-configs --version 19c --format sarif --out report.sarif --fail-on critical
-  syzygy-oracle-hardening pqc-check ./network/admin --version 26ai --fail-on high
-  syzygy-oracle-hardening generate --version 26ai --topology aws-rds-oracle --out ./hardening-pack
-  syzygy-oracle-hardening cbom ./oracle-configs --out oracle-cbom-1.6.json
-  syzygy-oracle-hardening emergency --version 19c --topology oci-autonomous --out ./ir-playbook
-  syzygy-oracle-hardening collect-sql --version 23ai --topology exadata-exascale --out collector.sql
 `;
 
 /**
- * Parse argv into subcommand, positional arguments, and key-value flags.
+ * Parse argv into flags and positional arguments.
  * @param {string[]} argv
  */
 function parseArgs(argv) {
@@ -98,9 +125,7 @@ function parseArgs(argv) {
     } else if (token.startsWith('--')) {
       const eq = token.indexOf('=');
       if (eq !== -1) {
-        const key = token.slice(2, eq);
-        const val = token.slice(eq + 1);
-        flags[key] = val;
+        flags[token.slice(2, eq)] = token.slice(eq + 1);
       } else {
         const key = token.slice(2);
         const next = argv[i + 1];
@@ -119,9 +144,6 @@ function parseArgs(argv) {
   return { flags, positionals };
 }
 
-/**
- * Write text output to a file or stdout.
- */
 function emitOutput(content, outPath) {
   if (outPath) {
     const resolved = path.resolve(outPath);
@@ -133,10 +155,14 @@ function emitOutput(content, outPath) {
   return null;
 }
 
-/**
- * Format an audit result according to --format.
- */
-function formatAuditOutput(result, format) {
+function readJsonFile(filePath, label) {
+  if (!filePath) throw new Error(`Missing required ${label} JSON file path.`);
+  const resolved = path.resolve(String(filePath));
+  if (!fs.existsSync(resolved)) throw new Error(`${label} file not found: ${resolved}`);
+  return JSON.parse(fs.readFileSync(resolved, 'utf8'));
+}
+
+function formatStandardOutput(result, format) {
   const fmt = String(format || 'text').toLowerCase();
   if (fmt === 'json') return `${JSON.stringify(result, null, 2)}\n`;
   if (fmt === 'markdown' || fmt === 'md') return formatMarkdownReport(result);
@@ -146,16 +172,79 @@ function formatAuditOutput(result, format) {
   if (fmt === 'cbom' || fmt === 'cyclonedx') {
     return `${JSON.stringify(formatCycloneDx16Cbom(result), null, 2)}\n`;
   }
+  if (fmt === 'mermaid' && result.artifacts?.mermaid) {
+    return `${result.artifacts.mermaid}\n`;
+  }
   if (fmt === 'text') return formatTextReport(result);
   throw new Error(
-    `Unsupported --format "${format}". Expected: text, json, markdown, sarif, or cbom.`
+    `Unsupported --format "${format}". Expected: text, json, markdown, sarif, cbom, mermaid, or dot.`
   );
 }
 
-function main() {
+function handleReceiptAction(action, positionals, flags) {
+  const outPath = typeof flags.out === 'string' ? flags.out : null;
+  const act = String(action || '').toLowerCase();
+
+  if (act === 'sign') {
+    const reportPath = positionals[0];
+    const artifact = readJsonFile(reportPath, 'report');
+    const signed = signReceipt(artifact, {
+      keyDir: typeof flags['key-dir'] === 'string' ? flags['key-dir'] : undefined,
+      shelfLifeYears: flags['shelf-life-years'] ? Number(flags['shelf-life-years']) : undefined,
+      crqcHorizonYear: flags['crqc-year'] ? Number(flags['crqc-year']) : undefined,
+    });
+    const receiptObj = signed.receipt || signed;
+    const pubOut = typeof flags['pub-out'] === 'string' ? flags['pub-out'] : null;
+    if (pubOut && signed.publicKeyBundle) {
+      emitOutput(`${JSON.stringify(signed.publicKeyBundle, null, 2)}\n`, pubOut);
+    }
+    emitOutput(`${JSON.stringify(outPath ? receiptObj : signed, null, 2)}\n`, outPath);
+    return 0;
+  }
+
+  if (act === 'verify') {
+    const receiptPath = positionals[0];
+    const receipt = readJsonFile(receiptPath, 'receipt');
+    const artifact = readJsonFile(flags.artifact || positionals[1], '--artifact');
+    const pubkey = readJsonFile(flags.pubkey || positionals[2], '--pubkey');
+    const verdict = verifyReceipt(receipt, artifact, pubkey);
+    emitOutput(`${JSON.stringify(verdict, null, 2)}\n`, outPath);
+    return verdict.valid ? 0 : 2;
+  }
+
+  if (act === 'disclose') {
+    const receiptPath = positionals[0];
+    const receipt = readJsonFile(receiptPath, 'receipt');
+    const rulesRaw = typeof flags.rules === 'string' ? flags.rules : '';
+    const rules = rulesRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const proof = createSelectiveDisclosure(receipt, null, {
+      rules,
+      redactEvidence: flags['redact-evidence'] !== 'false',
+    });
+    emitOutput(`${JSON.stringify(proof, null, 2)}\n`, outPath);
+    return 0;
+  }
+
+  if (act === 'verify-disclosure') {
+    const proofPath = positionals[0];
+    const proof = readJsonFile(proofPath, 'disclosure proof');
+    const pubkey = readJsonFile(flags.pubkey || positionals[1], '--pubkey');
+    const verdict = verifySelectiveDisclosure(proof, pubkey);
+    emitOutput(`${JSON.stringify(verdict, null, 2)}\n`, outPath);
+    return verdict.valid ? 0 : 2;
+  }
+
+  throw new Error(
+    `Unknown receipt action "${action}". Expected: sign, verify, disclose, or verify-disclosure.`
+  );
+}
+
+async function main() {
   const rawArgs = process.argv.slice(2);
 
-  // Top-level --version / -V / version
   if (
     rawArgs.length === 1 &&
     (rawArgs[0] === '--version' || rawArgs[0] === '-V' || rawArgs[0] === 'version')
@@ -196,18 +285,20 @@ function main() {
   const pqcMode = typeof flags['pqc-mode'] === 'string' ? flags['pqc-mode'] : 'hybrid';
   const outPath = typeof flags.out === 'string' ? flags.out : null;
   const failOn = typeof flags['fail-on'] === 'string' ? flags['fail-on'] : 'none';
+  const format = flags.json ? 'json' : typeof flags.format === 'string' ? flags.format : 'text';
 
   switch (subcommand) {
+    // =========================================================================
+    // 7 Preserved v2.0 Subcommands
+    // =========================================================================
     case 'audit': {
       const targetPath = positionals[0] || '.';
-      const format = flags.json ? 'json' : flags.format || 'text';
       const result = auditDirectory(targetPath, {
         version: oracleVersion || 'auto',
         topology: topology || 'auto',
         pqcMode,
       });
-      const rendered = formatAuditOutput(result, format);
-      const written = emitOutput(rendered, outPath);
+      const written = emitOutput(formatStandardOutput(result, format), outPath);
       if (written) {
         process.stdout.write(
           `Audit complete: ${result.summary.findingsCount} findings (Hardening=${result.summary.hardeningScore}/100, PQC=${result.summary.pqcReadinessScore}/100). Wrote ${written}\n`
@@ -218,15 +309,13 @@ function main() {
 
     case 'pqc-check': {
       const targetPath = positionals[0] || '.';
-      const format = flags.json ? 'json' : flags.format || 'text';
       const result = auditDirectory(targetPath, {
         version: oracleVersion || 'auto',
         topology: topology || 'auto',
         pqcMode,
         categories: ['PQC-HNDL-RADAR'],
       });
-      const rendered = formatAuditOutput(result, format);
-      const written = emitOutput(rendered, outPath);
+      const written = emitOutput(formatStandardOutput(result, format), outPath);
       if (written) {
         process.stdout.write(
           `PQC-HNDL-RADAR complete: ${result.summary.findingsCount} PQC findings (PQC Readiness=${result.summary.pqcReadinessScore}/100, HNDL Risk=${result.summary.hndlRiskLevel}). Wrote ${written}\n`
@@ -242,9 +331,11 @@ function main() {
         topology: topology || 'auto',
         pqcMode,
       });
-      const cbom = formatCycloneDx16Cbom(result);
-      const rendered = `${JSON.stringify(cbom, null, 2)}\n`;
-      const written = emitOutput(rendered, outPath);
+      const cbom = formatCycloneDx16Cbom(result, {
+        shelfLifeYears: flags['shelf-life-years'] ? Number(flags['shelf-life-years']) : undefined,
+        crqcHorizonYear: flags['crqc-year'] ? Number(flags['crqc-year']) : undefined,
+      });
+      const written = emitOutput(`${JSON.stringify(cbom, null, 2)}\n`, outPath);
       if (written) {
         process.stdout.write(
           `CycloneDX 1.6 DB-CBOM generated (${cbom.components.length} cryptographic assets). Wrote ${written}\n`
@@ -261,6 +352,7 @@ function main() {
         dbName: typeof flags['db-name'] === 'string' ? flags['db-name'] : 'ORCL',
         listenerName: typeof flags.listener === 'string' ? flags.listener : 'LISTENER',
         walletRoot: typeof flags['wallet-root'] === 'string' ? flags['wallet-root'] : undefined,
+        multiRegionDr: Boolean(flags['multi-region-dr']),
         outputDir: outPath,
       });
       if (flags.json || !outPath) {
@@ -284,7 +376,7 @@ function main() {
         process.stdout.write(`${JSON.stringify(playbook, null, 2)}\n`);
       } else {
         process.stdout.write(
-          `RANSOM-BREAKER emergency containment playbook generated for Oracle ${playbook.version} on ${playbook.topology} (${Object.keys(playbook.files).length} files) -> ${playbook.writtenPath}\n`
+          `RANSOM-BREAKER v3 emergency containment playbook generated for Oracle ${playbook.version} on ${playbook.topology} (${Object.keys(playbook.files).length} files) -> ${playbook.writtenPath}\n`
         );
       }
       return 0;
@@ -294,11 +386,13 @@ function main() {
       const collector = generateReadOnlyCollectorSql({
         version: oracleVersion || '19c',
         topology: topology || 'onprem-linux',
+        allowWalletView: Boolean(flags['allow-wallet-view']),
+        rowCap: flags['row-cap'] ? Number(flags['row-cap']) : undefined,
         outputFile: outPath,
       });
       if (outPath) {
         process.stdout.write(
-          `100% read-only Oracle ${collector.version} (${collector.topology}) JSON collector written to ${path.resolve(outPath)}\n`
+          `100% read-only Oracle ${collector.version} (${collector.topology}) JSON collector v3 written to ${path.resolve(outPath)}\n`
         );
       } else {
         process.stdout.write(collector.sql);
@@ -322,16 +416,258 @@ function main() {
       return 0;
     }
 
+    // =========================================================================
+    // 10 Canonical v3.0 Pillar Subcommands + Thin Aliases
+    // =========================================================================
+    case 'probe': {
+      const targets = positionals.length > 0 ? positionals : typeof flags.target === 'string' ? [flags.target] : [];
+      if (targets.length === 0 && !flags['ords-mcp']) {
+        throw new Error('probe requires at least one <host:port> or --ords-mcp <url> target.');
+      }
+      const report = await runLiveWireProbe(targets.length > 0 ? targets : [flags['ords-mcp']], {
+        tlsPqc: flags['tls-pqc'] !== 'false',
+        mtu: Boolean(flags.mtu),
+        tns: Boolean(flags.tns),
+        xdbSafe: Boolean(flags['xdb-safe']),
+        service: typeof flags.service === 'string' ? flags.service : undefined,
+        ordsMcp: typeof flags['ords-mcp'] === 'string' ? flags['ords-mcp'] : undefined,
+        maxTargets: flags['max-targets'] ? Number(flags['max-targets']) : 16,
+        timeoutMs: flags['timeout-ms'] ? Number(flags['timeout-ms']) : 4000,
+        rateMs: flags['rate-ms'] ? Number(flags['rate-ms']) : 150,
+      });
+      emitOutput(formatStandardOutput(report, format), outPath);
+      return exceedsFailThreshold(report, failOn) ? 2 : 0;
+    }
+
+    case 'airbag': {
+      const legacyVersion =
+        typeof flags['legacy-version'] === 'string'
+          ? flags['legacy-version']
+          : oracleVersion && ['11g', '12c', '18c', '21c'].includes(oracleVersion)
+            ? oracleVersion
+            : '11g';
+      const allowedCidrs =
+        typeof flags.cidr === 'string'
+          ? flags.cidr.split(',').map((s) => s.trim()).filter(Boolean)
+          : undefined;
+      const result = compileLegacyAirbag({
+        legacyVersion,
+        mode: typeof flags.mode === 'string' ? flags.mode : 'cman',
+        targetHost: typeof flags['target-host'] === 'string' ? flags['target-host'] : '127.0.0.1',
+        targetPort: flags['target-port'] ? Number(flags['target-port']) : undefined,
+        listenPort: flags['listen-port'] ? Number(flags['listen-port']) : 2484,
+        pqcMode: pqcMode === 'pure-ml-kem' ? 'pure-ml-kem' : 'hybrid',
+        allowedCidrs,
+        walletDir: typeof flags['wallet-dir'] === 'string' ? flags['wallet-dir'] : undefined,
+        outDir: outPath || undefined,
+      });
+      if (flags.json || !outPath) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        process.stdout.write(`LEGACY-AIRBAG v3 (${legacyVersion}) written to ${path.resolve(outPath)}\n`);
+      }
+      return 0;
+    }
+
+    case 'wallet-audit':
+    case 'trust-scan': {
+      const targetPath = positionals[0] || '.';
+      const isWalletOnly = subcommand === 'wallet-audit' || String(targetPath).toLowerCase().endsWith('.p12');
+      let result;
+      if (isWalletOnly) {
+        result = inspectPkcs12Wallet(targetPath, { envelope: true });
+        if (typeof flags['emit-migration'] === 'string') {
+          compileFips1403WalletMigration(result.artifacts?.wallet || result, {
+            version: oracleVersion || '19c',
+            topology: topology || 'onprem-linux',
+            outDir: flags['emit-migration'],
+          });
+        }
+      } else {
+        result = scanTrustStores(targetPath, {
+          keystorePassEnv: typeof flags['keystore-pass-env'] === 'string' ? flags['keystore-pass-env'] : undefined,
+          allowDefaultCacertsPassword: Boolean(flags['allow-default-cacerts-password']),
+          pinFile: typeof flags['pin-file'] === 'string' ? flags['pin-file'] : undefined,
+          orapkiDisplayFile: typeof flags['orapki-display'] === 'string' ? flags['orapki-display'] : undefined,
+        });
+      }
+      emitOutput(formatStandardOutput(result, format), outPath);
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
+    case 'receipt': {
+      const action = positionals[0];
+      return handleReceiptAction(action, positionals.slice(1), flags);
+    }
+    case 'sign-receipt':
+      return handleReceiptAction('sign', positionals, flags);
+    case 'verify-receipt':
+      return handleReceiptAction('verify', positionals, flags);
+    case 'disclose':
+      return handleReceiptAction('disclose', positionals, flags);
+    case 'verify-disclosure':
+      return handleReceiptAction('verify-disclosure', positionals, flags);
+
+    case 'cbac-audit':
+    case 'attack-path': {
+      const targetPath = positionals[0] || '.';
+      const opts = {
+        version: oracleVersion,
+        topology,
+        maxK: flags['max-k'] ? Number(flags['max-k']) : 5,
+        allowCutUsed: Boolean(flags['allow-cut-used']),
+      };
+      const result =
+        subcommand === 'cbac-audit'
+          ? analyzeCbacAndInheritHijacks(targetPath, opts)
+          : runAttackPathAnalysis(targetPath, opts);
+
+      if (typeof flags['emit-sql'] === 'string') {
+        const sql =
+          result.artifacts?.remediationSql ||
+          result.artifacts?.safeRevokeInheritSql ||
+          '-- No remediation SQL emitted.\n';
+        emitOutput(sql, flags['emit-sql']);
+      }
+      const rendered =
+        format === 'mermaid' || format === 'dot'
+          ? exportAttackGraphFormat(result, format)
+          : formatStandardOutput(result, format);
+      emitOutput(rendered, outPath);
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
+    case 'sqlfw-forge':
+    case 'mle-audit':
+    case 'policy-sat':
+    case 'ai-shield': {
+      const targetPath = positionals[0] || '.';
+      const moduleMode =
+        subcommand === 'sqlfw-forge'
+          ? 'sqlfw'
+          : subcommand === 'mle-audit'
+            ? 'mle'
+            : subcommand === 'policy-sat'
+              ? 'sidechan'
+              : typeof flags.module === 'string'
+                ? flags.module
+                : 'all';
+      const result = runAiAgentShieldAudit(targetPath, {
+        version: oracleVersion,
+        topology,
+        module: moduleMode,
+        includeVectorCanaries: Boolean(flags['include-vector-canaries']),
+        canarySeed: typeof flags['canary-seed'] === 'string' ? flags['canary-seed'] : undefined,
+        experimentalPolicySat: Boolean(flags['experimental-policy-sat']),
+        maxTables: flags['max-tables'] ? Number(flags['max-tables']) : 500,
+        appUser: typeof flags['app-user'] === 'string' ? flags['app-user'] : undefined,
+        allowJs: Boolean(flags['allow-js']),
+      });
+      if (typeof flags['emit-sql'] === 'string' && result.artifacts?.remediationSql) {
+        emitOutput(result.artifacts.remediationSql, flags['emit-sql']);
+      }
+      emitOutput(formatStandardOutput(result, format), outPath);
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
+    case 'tde-lineage':
+    case 'fence':
+    case 'parity': {
+      const targetPath = positionals[0] || '.';
+      let result;
+      if (subcommand === 'tde-lineage' || flags['target-fips140-3']) {
+        result = analyzeTdeGroverLineage(targetPath, {
+          version: oracleVersion,
+          topology,
+          targetFips140_3: true,
+          allowWalletView: Boolean(flags['allow-wallet-view']),
+        });
+      } else if (subcommand === 'fence' || typeof flags.policy === 'string') {
+        result = evaluateSovereignMeshFence(targetPath, flags.policy || null, {
+          simulateN1Failover: Boolean(flags['simulate-n1-failover']),
+        });
+      } else {
+        result = runCrossTopologyParity(targetPath, {
+          wireReport: typeof flags['wire-report'] === 'string' ? flags['wire-report'] : null,
+          allowWalletView: Boolean(flags['allow-wallet-view']),
+          containmentMode: Boolean(flags['containment-mode']),
+        });
+      }
+      emitOutput(formatStandardOutput(result, format), outPath);
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
+    case 'migrate-rds-custom': {
+      const sourcePath = positionals[0] || {};
+      const result = compileRdsCustomMigration(sourcePath, {
+        target: typeof flags.target === 'string' ? flags.target : 'oracle-db-at-aws-exadb',
+        edition: typeof flags.edition === 'string' ? flags.edition : 'ee',
+        vcpus: flags.vcpus ? Number(flags.vcpus) : undefined,
+        instanceType: typeof flags['instance-type'] === 'string' ? flags['instance-type'] : undefined,
+        threadsPerCore: flags['threads-per-core'] ? Number(flags['threads-per-core']) : undefined,
+        multiAz: Boolean(flags['multi-az']),
+        multiRegionDr: Boolean(flags['multi-region-dr']),
+        dbName: typeof flags['db-name'] === 'string' ? flags['db-name'] : undefined,
+        awsRegion: typeof flags['aws-region'] === 'string' ? flags['aws-region'] : undefined,
+        outputDir: outPath,
+      });
+      if (flags.json || !outPath) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `RDS Custom 2027 migration blueprint (${result.summary.target}, ${result.summary.artifactCount} files) written to ${path.resolve(outPath)}\n`
+        );
+      }
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
+    case 'ransom-audit': {
+      const vaultPath = positionals[0] || {};
+      const result = auditRansomBreakerV3(vaultPath, {
+        topology: topology || 'zdlra-cyber-vault',
+        doraProof: Boolean(flags['dora-proof']),
+        dbName: typeof flags['db-name'] === 'string' ? flags['db-name'] : undefined,
+        outputDir: typeof flags['emit-pack'] === 'string' ? flags['emit-pack'] : null,
+      });
+      emitOutput(formatStandardOutput(result, format), outPath);
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
+    case 'pqc-interop':
+    case 'simulate': {
+      if (subcommand === 'pqc-interop') {
+        const appsPath = typeof flags.apps === 'string' ? flags.apps : positionals[0] || '.';
+        const inv = scanRepoOracleDrivers(appsPath);
+        const result = await evaluatePqcInteropMatrix(inv, {
+          target: typeof flags.target === 'string' ? flags.target : undefined,
+          pqcMode: pqcMode === 'pure-ml-kem' ? 'pure-ml-kem' : 'hybrid',
+          certMode: typeof flags['cert-mode'] === 'string' ? flags['cert-mode'] : 'ml-dsa-87',
+        });
+        emitOutput(formatStandardOutput(result, format), outPath);
+        return exceedsFailThreshold(result, failOn) ? 2 : 0;
+      }
+      const snapPath = positionals[0] || {};
+      const result = simulateHardeningBlastRadius(snapPath, {
+        version: oracleVersion,
+        topology,
+        appsDir: typeof flags.apps === 'string' ? flags.apps : null,
+        ashWindow: typeof flags['ash-window'] === 'string' ? flags['ash-window'] : null,
+        usedPrivs: typeof flags['used-privs'] === 'string' ? flags['used-privs'] : null,
+        emitCanaryWavesDir: typeof flags['emit-canary-waves'] === 'string' ? flags['emit-canary-waves'] : null,
+      });
+      emitOutput(formatStandardOutput(result, format), outPath);
+      return exceedsFailThreshold(result, failOn) ? 2 : 0;
+    }
+
     default:
       process.stderr.write(`Error: Unknown subcommand "${subcommand}". Run with --help for usage.\n`);
       return 1;
   }
 }
 
-try {
-  const code = main();
-  process.exit(code);
-} catch (err) {
-  process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exit(1);
-}
+main()
+  .then((code) => process.exit(code))
+  .catch((err) => {
+    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });

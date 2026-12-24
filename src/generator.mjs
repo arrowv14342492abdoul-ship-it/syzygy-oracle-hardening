@@ -1,17 +1,22 @@
 /**
- * @fileoverview TOPO-GUARD Oracle Hardening Pack Compiler, Emergency Containment Playbook
- * Generator, and 100% Read-Only SQL*Plus/SQLcl JSON Snapshot Collector.
+ * @fileoverview TOPO-GUARD Oracle Hardening Pack Compiler (v3.0.0), Emergency Containment
+ * Playbook Generator (RANSOM-BREAKER v3), and 100% Read-Only SQL*Plus/SQLcl JSON Snapshot Collector v3.
  *
  * Strictly enforces topology safety invariants across all 7 Oracle versions (11g–26ai)
- * and all 12 production deployment topologies (84 combinations):
- *   - Zero SYSDBA or OS sqlnet.ora leaks on aws-rds-oracle and oci-autonomous
- *   - Strict rdsadmin.rdsadmin_util usage on aws-rds-oracle
- *   - Strict ADMIN / DBMS_CLOUD_ADMIN usage on oci-autonomous
- *   - Exact version capabilities (11g Traditional Audit + COST -> 26ai AES-256-XTS + 1024-byte passwords + SQL Firewall + AI-VECTOR-SHIELD)
- *   - Rule 1 Non-Destructive Guarantee: ZERO DROP TABLE, TRUNCATE TABLE, or broad DELETE statements
+ * and all 20 production deployment topologies (140 combinations):
+ *   - Official Oracle 19.33+/26ai category-token TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem) | (ml-kem) | (ec)
+ *   - Zero SYSDBA or OS sqlnet.ora leaks on aws-rds-oracle, oci-autonomous, goldengate-xstream,
+ *     zdlra-cyber-vault, cman-dmz-proxy, iceberg-vector-lakehouse
+ *   - Zero customer Dom0 / CellCLI root mutations on exadb-cc-opctl (OCI OpCtl declarative policies only)
+ *   - Zero write DDL on true-cache (read-only cache replica — DDL stays on Primary)
+ *   - Zero DB SQL emitted on cman-dmz-proxy (CMAN 26ai proxy config & cmctl only)
+ *   - Single-region AWS KMS default (multi_region = false unless opt-in multiRegionDr: true)
+ *   - CIPHERMODE gated strictly >=23ai; V$VECTOR_GRAPH_INDEX_CHKPT & DBA_AI_AGENTS* gated to oci-autonomous;
+ *     V$PWFILE_USERS gated to hasSysdba; V$ENCRYPTION_WALLET strictly omitted unless allowWalletView: true
+ *   - Rule 1 Non-Destructive Guarantee: ZERO destructive DDL anywhere
  *   - Cryptographic manifest.json with SHA-512 & SHA3-512 checksums for every artifact
  *
- * Zero external dependencies — pure Node.js built-ins only.
+ * Zero external dependencies — pure Node.js (>=18) ESM built-ins only.
  * Copyright 2026 Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity).
  * Licensed under the Apache License, Version 2.0.
  */
@@ -26,6 +31,7 @@ import {
   getOracleVersion,
   getDeploymentTopology,
 } from './matrix.mjs';
+import { compileLegacyAirbag } from './airbagTrust.mjs';
 
 const VALID_PQC_MODES = new Set(['hybrid', 'pure-ml-kem', 'classical-audit']);
 
@@ -47,6 +53,7 @@ function computeChecksums(content) {
  */
 function buildManifest(files, metadata) {
   const artifacts = Object.keys(files)
+    .filter((filePath) => filePath !== 'manifest.json')
     .sort()
     .map((filePath) => ({
       path: filePath,
@@ -54,7 +61,7 @@ function buildManifest(files, metadata) {
     }));
 
   const manifestObj = {
-    schema: 'https://syzygy-pqc.dev/schemas/oracle-hardening-manifest/v2.0.0',
+    schema: 'https://syzygy-pqc.dev/schemas/oracle-hardening-manifest/v3.0.0',
     generator: {
       name: PACKAGE_NAME,
       version: PACKAGE_VERSION,
@@ -88,16 +95,17 @@ function writeArtifactsToDisk(outputDir, allFiles) {
 }
 
 /**
- * Resolve TLS_KEY_EXCHANGE_GROUPS value for the requested PQC mode.
+ * Resolve official Oracle 19.33+/26ai category-token TLS_KEY_EXCHANGE_GROUPS value (#397/#399 Fix #1).
+ * Never emits raw OpenSSL curve names or classical ec/weak tokens in PQC modes.
  */
-function resolveKexGroups(pqcMode) {
-  if (pqcMode === 'pure-ml-kem') return '(MLKEM1024:MLKEM768)';
-  if (pqcMode === 'classical-audit') return '(X25519:secp384r1)';
-  return '(X25519MLKEM768:SecP384r1MLKEM1024)';
+export function resolveKexGroups(pqcMode) {
+  if (pqcMode === 'pure-ml-kem') return '(ml-kem)';
+  if (pqcMode === 'classical-audit') return '(ec)';
+  return '(hybrid,ml-kem)';
 }
 
 /**
- * Generate 00_preflight_readonly_audit.sql (strictly read-only SELECTs, topology-safe).
+ * Generate 00_preflight_readonly_audit.sql (strictly read-only SELECTs, topology-safe, zero V$ENCRYPTION_WALLET).
  */
 function buildPreflightSql(ver, topo, dbName) {
   const lines = [
@@ -108,6 +116,7 @@ function buildPreflightSql(ver, topo, dbName) {
     `-- Target Topology : ${topo.displayName} (${topo.id})`,
     `-- Database Name   : ${dbName}`,
     `-- Execution Mode  : 100% READ-ONLY PRE-FLIGHT DIAGNOSTICS (ZERO MUTATIONS)`,
+    `-- Safety Notice   : V$ENCRYPTION_WALLET omitted by default (prevents auto-open)`,
     `-- =============================================================================`,
     `SET PAGESIZE 200 LINESIZE 240 FEEDBACK ON VERIFY OFF`,
     ``,
@@ -135,11 +144,25 @@ function buildPreflightSql(ver, topo, dbName) {
     `   AND table_name IN ('UTL_FILE','UTL_HTTP','UTL_TCP','UTL_SMTP','DBMS_JAVA','DBMS_JAVA_TEST','DBMS_LOB','DBMS_RANDOM')`,
     ` ORDER BY table_name;`,
     ``,
-    `PROMPT === [5/6] TDE Tablespace Encryption Algorithms ===`,
+    `PROMPT === [5/6] TDE Tablespace Encryption & Master Key Info (Safe Views Only) ===`,
     `SELECT tablespace_name, encrypted`,
     `  FROM dba_tablespaces`,
     ` ORDER BY tablespace_name;`,
   ];
+
+  if (ver.supportsCipherModeColumn) {
+    lines.push(
+      `SELECT con_id, encryptionalg, ciphermode, masterkey_activated`,
+      `  FROM v$database_key_info`,
+      ` ORDER BY con_id;`
+    );
+  } else {
+    lines.push(
+      `SELECT con_id, encryptionalg, masterkey_activated`,
+      `  FROM v$database_key_info`,
+      ` ORDER BY con_id;`
+    );
+  }
 
   if (ver.supportsUnifiedAudit) {
     lines.push(
@@ -156,6 +179,33 @@ function buildPreflightSql(ver, topo, dbName) {
       `SELECT user_name, audit_option, success, failure`,
       `  FROM dba_stmt_audit_opts`,
       ` ORDER BY audit_option;`
+    );
+  }
+
+  if (topo.id === 'true-cache') {
+    lines.push(
+      ``,
+      `PROMPT === [True Cache Topology] Read-Only Cache & Redo Apply Verification ===`,
+      `SELECT database_role, open_mode FROM v$database;`,
+      `SELECT my_dg_id, remote_dg_id, dest_id, true_cache_name, primary_name, status FROM v$true_cache;`,
+      `SELECT name, value FROM v$dataguard_stats;`
+    );
+  } else if (topo.usesRdsAdmin) {
+    lines.push(
+      ``,
+      `PROMPT === [RDS Topology] RDS Parameter & Option Governance Check ===`,
+      `SELECT name, value FROM v$parameter`,
+      ` WHERE name IN ('audit_sys_operations','sec_case_sensitive_logon','sec_max_failed_login_attempts','global_names')`,
+      ` ORDER BY name;`
+    );
+  } else if (topo.usesDbmsCloudAdmin) {
+    lines.push(
+      ``,
+      `PROMPT === [Managed Cloud / Lakehouse Topology] Security Properties ===`,
+      `SELECT property_name, property_value`,
+      `  FROM database_properties`,
+      ` WHERE property_name LIKE '%WALLET%' OR property_name LIKE '%SSL%' OR property_name LIKE '%TLS%'`,
+      ` ORDER BY property_name;`
     );
   }
 
@@ -181,7 +231,7 @@ function buildPreflightSql(ver, topo, dbName) {
   if (ver.supportsAiVector) {
     lines.push(
       ``,
-      `PROMPT === [Bonus] Oracle ${ver.id} AI Vector Columns & VPD Policies ===`,
+      `PROMPT === [Bonus] Oracle ${ver.id} AI Vector Columns, MLE & VPD Policies ===`,
       `SELECT owner, table_name, column_name, data_type`,
       `  FROM dba_tab_columns`,
       ` WHERE data_type = 'VECTOR'`,
@@ -189,25 +239,6 @@ function buildPreflightSql(ver, topo, dbName) {
       `SELECT object_owner, object_name, policy_name, enable`,
       `  FROM dba_policies`,
       ` ORDER BY object_owner, object_name;`
-    );
-  }
-
-  if (topo.usesRdsAdmin) {
-    lines.push(
-      ``,
-      `PROMPT === [RDS Topology] RDS Parameter & Option Governance Check ===`,
-      `SELECT name, value FROM v$parameter`,
-      ` WHERE name IN ('audit_sys_operations','sec_case_sensitive_logon','sec_max_failed_login_attempts','global_names')`,
-      ` ORDER BY name;`
-    );
-  } else if (topo.usesDbmsCloudAdmin) {
-    lines.push(
-      ``,
-      `PROMPT === [OCI ADB Topology] Autonomous Database Security Properties ===`,
-      `SELECT property_name, property_value`,
-      `  FROM database_properties`,
-      ` WHERE property_name LIKE '%WALLET%' OR property_name LIKE '%SSL%' OR property_name LIKE '%TLS%'`,
-      ` ORDER BY property_name;`
     );
   }
 
@@ -219,16 +250,36 @@ function buildPreflightSql(ver, topo, dbName) {
  * Generate 01_apply_hardening.sql (version-exact & topology-exact, zero destructive DDL).
  */
 function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
+  // True Cache is a read-only replica: ZERO write DDL permitted on cache instance!
+  if (topo.readOnlyReplica) {
+    return `-- =============================================================================
+-- 01_apply_hardening.sql — [TOPO-GUARD: ORACLE TRUE CACHE READ-ONLY TIER]
+-- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
+-- Target Version  : ${ver.displayName}
+-- Target Topology : ${topo.displayName} (${topo.id})
+-- Safety Notice   : ZERO WRITE DDL EMITTED ON READ-ONLY TRUE CACHE REPLICA
+-- =============================================================================
+-- Oracle True Cache runs OPEN READ ONLY WITH APPLY.
+-- Execute profile, audit, SQL Firewall, VPD, and TDE DDL exclusively on the Primary database;
+-- changes propagate automatically via physical redo apply.
+-- Apply OS transport hardening (sqlnet.ora / listener.ora with TLS_KEY_EXCHANGE_GROUPS=${resolveKexGroups(pqcMode)})
+-- on the True Cache node and verify healthy encrypted block-fetch parity:
+SELECT database_role, open_mode FROM v$database;
+SELECT my_dg_id, remote_dg_id, true_cache_name, primary_name, status FROM v$true_cache;
+PROMPT === True Cache read-only hardening verification complete (zero write DDL). ===
+`;
+  }
+
   const lines = [
     `-- =============================================================================`,
     `-- 01_apply_hardening.sql`,
     `-- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION} (TOPO-GUARD Compiler)`,
     `-- Target Version  : ${ver.displayName}`,
     `-- Target Topology : ${topo.displayName} (${topo.id})`,
-    `-- PQC Mode        : ${pqcMode}`,
+    `-- PQC Mode        : ${pqcMode} (${resolveKexGroups(pqcMode)})`,
     `-- Database Name   : ${dbName}`,
     `-- KMS Provider    : ${topo.kmsProvider}`,
-    `-- Safety Notice   : NON-DESTRUCTIVE HARDENING ONLY (ZERO DROP/TRUNCATE/DELETE)`,
+    `-- Safety Notice   : NON-DESTRUCTIVE HARDENING ONLY`,
     `-- =============================================================================`,
     `WHENEVER SQLERROR CONTINUE`,
     ``,
@@ -244,9 +295,15 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
     );
   } else if (topo.usesDbmsCloudAdmin) {
     lines.push(
-      `-- [TOPO-GUARD: OCI AUTONOMOUS DATABASE]`,
-      `-- Execute connected as ADMIN with DWROLE and DBMS_CLOUD_ADMIN privileges.`,
-      `-- Network mTLS, Private Endpoint, and Vault CMEK are applied via oci_adb_security.json.`,
+      `-- [TOPO-GUARD: ${topo.displayName.toUpperCase()}]`,
+      `-- Execute connected as ADMIN with DWROLE and DBMS_CLOUD_ADMIN privileges (zero OS/root access).`,
+      ``
+    );
+  } else if (topo.id === 'exadb-cc-opctl') {
+    lines.push(
+      `-- [TOPO-GUARD: EXADATA CLOUD@CUSTOMER + OPERATOR ACCESS CONTROL]`,
+      `-- Execute on Guest VM CDB/PDB only. Dom0 and Storage Cells are governed strictly via`,
+      `-- exadb_cc_opctl.tf (oci_operator_access_control_operator_control, is_fully_pre_approved=false).`,
       ``
     );
   } else {
@@ -258,7 +315,7 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
   }
 
   // 1. CIS Password Profile Hardening (version-exact password length)
-  lines.push(`-- [1] CIS Oracle Benchmark v2.0.0 Password Profile Hardening`);
+  lines.push(`-- [1] CIS Oracle Benchmark Password Profile Hardening`);
   if (ver.maxPasswordBytes >= 1024) {
     lines.push(
       `-- Oracle ${ver.id} supports up to ${ver.maxPasswordBytes}-byte passphrases.`,
@@ -325,13 +382,12 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       );
     }
     lines.push(
-      `-- Configure RDS retention and supplemental audit logging via rdsadmin_util`,
       `EXEC rdsadmin.rdsadmin_util.set_configuration(name => 'archivelog retention hours', value => '72');`,
       ``
     );
   } else if (topo.usesDbmsCloudAdmin) {
     lines.push(
-      `-- OCI Autonomous Database manages core SYS grants automatically; enforce ADMIN-scoped hardening via DBMS_CLOUD_ADMIN.`,
+      `-- Managed Cloud / Lakehouse topology enforces core SYS grants automatically via ADMIN / DBMS_CLOUD_ADMIN.`,
       `BEGIN`,
       `  DBMS_CLOUD_ADMIN.DISABLE_EXTERNAL_AUTHENTICATION(type => 'KERBEROS');`,
       `EXCEPTION WHEN OTHERS THEN NULL;`,
@@ -370,11 +426,11 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
     ``
   );
 
-  // 4. Instance Security Parameters (topology-safe & version-exact)
-  lines.push(`-- [4] Database Security Initialization Parameters (Oracle ${ver.id})`);
+  // 4. Instance Security Parameters & Dec 2026 CSPU / XDB Hardening (topology-safe & version-exact)
+  lines.push(`-- [4] Database Security Parameters & Dec 2026 CSPU / XDB Hardening (Oracle ${ver.id})`);
   if (topo.usesRdsAdmin) {
     lines.push(
-      `-- Apply static spfile parameters via AWS RDS DB Parameter Group (never ALTER SYSTEM SCOPE=SPFILE on RDS):`,
+      `-- Apply static parameters via AWS RDS DB Parameter Group (never raw SPFILE edits on RDS):`,
       `--   audit_sys_operations = TRUE`,
       `--   sec_case_sensitive_logon = TRUE`,
       `--   sec_max_failed_login_attempts = 3`,
@@ -383,11 +439,12 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       `--   remote_os_authent = FALSE`,
       `--   global_names = TRUE`,
       `--   sql92_security = TRUE`,
+      `--   db_block_checksum = FULL`,
       ``
     );
   } else if (topo.usesDbmsCloudAdmin) {
     lines.push(
-      `-- Apply supported OCI ADB parameters via DBMS_CLOUD_ADMIN (managed service enforces O7/REMOTE_OS_AUTHENT/AUDIT_SYS_OPERATIONS):`,
+      `-- Apply supported managed parameters via DBMS_CLOUD_ADMIN:`,
       `BEGIN`,
       `  DBMS_CLOUD_ADMIN.MODIFY_DATABASE_PARAMETER(parameter_name => 'SEC_MAX_FAILED_LOGIN_ATTEMPTS', parameter_value => '3');`,
       `EXCEPTION WHEN OTHERS THEN NULL;`,
@@ -401,7 +458,9 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       `ALTER SYSTEM SET SEC_MAX_FAILED_LOGIN_ATTEMPTS = 3 SCOPE=SPFILE;`,
       `ALTER SYSTEM SET SEC_RETURN_SERVER_RELEASE_BANNER = FALSE SCOPE=SPFILE;`,
       `ALTER SYSTEM SET GLOBAL_NAMES = TRUE SCOPE=BOTH;`,
-      `ALTER SYSTEM SET SQL92_SECURITY = TRUE SCOPE=SPFILE;`
+      `ALTER SYSTEM SET SQL92_SECURITY = TRUE SCOPE=SPFILE;`,
+      `ALTER SYSTEM SET DB_BLOCK_CHECKSUM = FULL SCOPE=BOTH;`,
+      `ALTER SYSTEM SET DB_LOST_WRITE_PROTECT = TYPICAL SCOPE=BOTH;`
     );
     if (ver.id === '11g' || ver.id === '12c' || ver.id === '18c' || ver.id === '19c') {
       lines.push(
@@ -414,10 +473,24 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       lines.push(
         `-- Use WALLET_ROOT instead of deprecated WALLET_LOCATION on Oracle ${ver.id}:`,
         `-- ALTER SYSTEM SET WALLET_ROOT = '/u01/app/oracle/admin/${dbName}/wallet' SCOPE=SPFILE;`,
-        `-- ALTER SYSTEM SET TDE_CONFIGURATION = 'KEYSTORE_CONFIGURATION=OKV|FILE' SCOPE=BOTH;`
+        `-- ALTER SYSTEM SET TDE_CONFIGURATION = 'KEYSTORE_CONFIGURATION=OKV|FILE' SCOPE=BOTH;`,
+        `ALTER SYSTEM SET TABLESPACE_ENCRYPTION = 'AUTO_ENABLE' SCOPE=BOTH;`
       );
     }
-    lines.push(``);
+    if (ver.numericMajor >= 23) {
+      lines.push(
+        `-- Oracle ${ver.id} 23.26.4+ MLE Wasm & Side-Channel Guardrails:`,
+        `ALTER SYSTEM SET MLE_PROG_LANGUAGES = 'OFF' SCOPE=BOTH;`,
+        `ALTER SYSTEM SET RESULT_CACHE_INTEGRITY = ENFORCED SCOPE=BOTH;`,
+        `ALTER SYSTEM SET ERROR_MESSAGE_DETAILS = OFF SCOPE=BOTH;`
+      );
+    }
+    lines.push(
+      `-- CVE-2026-127507 (Oracle24Shell) XDB HTTP/HTTPS Port Closure (verify zero active APEX/WebDAV consumers via simulate first):`,
+      `-- EXEC DBMS_XDB_CONFIG.SETHTTPPORT(0);`,
+      `-- EXEC DBMS_XDB_CONFIG.SETHTTPSPORT(0);`,
+      ``
+    );
   }
 
   // 5. Auditing & WORM (Traditional on 11g vs Pure Unified on 12c–26ai + Blockchain 21c+)
@@ -460,7 +533,7 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
     lines.push(
       `-- [5b] Multitenant PDB Lockdown Profile (Oracle ${ver.id})`,
       `CREATE LOCKDOWN PROFILE SYZYGY_PDB_LOCKDOWN;`,
-      `ALTER LOCKDOWN PROFILE SYZYGY_PDB_LOCKDOWN DISABLE FEATURE = ('OS_ACCESS', 'NETWORK_ACCESS', 'JAVA_OS_ACCESS');`,
+      `ALTER LOCKDOWN PROFILE SYZYGY_PDB_LOCKDOWN DISABLE FEATURE = ('OS_ACCESS', 'NETWORK_ACCESS', 'JAVA_OS_ACCESS', 'XDB_PROTOCOLS', 'COMMON_USER_LOCAL_SCHEMA_ACCESS');`,
       `ALTER LOCKDOWN PROFILE SYZYGY_PDB_LOCKDOWN DISABLE STATEMENT = ('ALTER SYSTEM') CLAUSE = ('SET') OPTION = ('UTL_FILE_DIR');`,
       ``
     );
@@ -482,15 +555,14 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
     );
   }
 
-  // 6. TDE At-Rest Encryption (AES-256-XTS on 26ai vs AES256 on 11g–23ai)
-  const tdeCipher = ver.supportsAes256XtsTde ? 'AES-256-XTS' : 'AES256';
+  // 6. TDE At-Rest Encryption (canonical SQL token 'AES256' — 26ai defaults to XTS when COMPATIBLE>=23.0.0)
   lines.push(
-    `-- [6] CNSA 2.0 Grover-Resistant TDE Tablespace Rekey (${tdeCipher})`,
+    `-- [6] CNSA 2.0 Grover-Resistant TDE Tablespace Rekey (USING 'AES256')`,
     `-- Replace USERS with each application tablespace requiring online rekey:`,
-    `-- ALTER TABLESPACE USERS ENCRYPTION ONLINE USING '${tdeCipher}' REKEY;`,
-    ver.supportsAes256XtsTde
-      ? `-- Oracle 26ai native AES-256-XTS selected for high-throughput post-quantum at-rest confidentiality.`
-      : `-- Oracle ${ver.id} AES256 selected (upgrade to 26ai for native AES-256-XTS TDE).`,
+    `-- ALTER TABLESPACE USERS ENCRYPTION ONLINE USING 'AES256' REKEY;`,
+    ver.supportsCipherModeColumn
+      ? `-- Oracle ${ver.id} uses AES256 with XTS cipher mode by default when COMPATIBLE >= 23.0.0 (verify V$DATABASE_KEY_INFO.CIPHERMODE = 'XTS').`
+      : `-- Oracle ${ver.id} AES256 selected (128-bit Grover-adjusted PQ security floor).`,
     ``
   );
 
@@ -500,10 +572,11 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       `-- [7] Oracle ${ver.id} Native DBMS_SQL_FIREWALL (Allow-List Blocking Mode)`,
       `EXEC DBMS_SQL_FIREWALL.ENABLE;`,
       `-- Step A (Capture baseline):`,
-      `-- EXEC DBMS_SQL_FIREWALL.CREATE_CAPTURE(username => 'APP_SVC', top_level_only => TRUE, start_capture => TRUE);`,
-      `-- Step B (Generate & enforce strict blocking allow-list):`,
+      `-- EXEC DBMS_SQL_FIREWALL.CREATE_CAPTURE(username => 'APP_SVC', top_level_only => FALSE, start_capture => TRUE);`,
+      `-- Step B (Sanitize capture via sqlfw-forge, then enforce strict blocking allow-list):`,
       `-- EXEC DBMS_SQL_FIREWALL.GENERATE_ALLOW_LIST(username => 'APP_SVC');`,
-      `-- EXEC DBMS_SQL_FIREWALL.ENABLE_ALLOW_LIST(username => 'APP_SVC', enforce => DBMS_SQL_FIREWALL.ENFORCE_ALL, block => TRUE);`,
+      `-- EXEC DBMS_SQL_FIREWALL.ENABLE_ALLOW_LIST(username => 'APP_SVC', enforce => DBMS_SQL_FIREWALL.ENFORCE_ALL, block => FALSE);`,
+      `-- EXEC DBMS_SQL_FIREWALL.UPDATE_ALLOW_LIST_ENFORCEMENT(username => 'APP_SVC', enforce => DBMS_SQL_FIREWALL.ENFORCE_ALL, block => TRUE);`,
       ``
     );
   }
@@ -523,7 +596,6 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       ...(topo.hasSysdba
         ? [`ALTER SYSTEM SET VECTOR_MEMORY_SIZE = 2G SCOPE=SPFILE;`]
         : [`-- Cap VECTOR_MEMORY_SIZE via managed cloud database parameter profile.`]),
-      `-- Enforce Row-Level VPD (DBMS_RLS) tenant isolation on every VECTOR embedding table:`,
       `CREATE OR REPLACE FUNCTION syzygy_vector_tenant_vpd (`,
       `  p_schema IN VARCHAR2,`,
       `  p_object IN VARCHAR2`,
@@ -532,11 +604,8 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
       `  RETURN 'tenant_id = SYS_CONTEXT(''SYZYGY_TENANT_CTX'', ''TENANT_ID'')';`,
       `END syzygy_vector_tenant_vpd;`,
       `/`,
-      `-- Attach VPD policy to your VECTOR table (example: AI_DOC_EMBEDDINGS):`,
-      `-- EXEC DBMS_RLS.ADD_POLICY(object_schema => 'APP_OWNER', object_name => 'AI_DOC_EMBEDDINGS', policy_name => 'SYZYGY_VECTOR_VPD', policy_function => 'SYZYGY_VECTOR_TENANT_VPD', statement_types => 'SELECT,INSERT,UPDATE');`,
-      `-- Select AI (DBMS_CLOUD_AI) strict least-privilege object_list template:`,
+      `-- EXEC DBMS_RLS.ADD_POLICY(object_schema => 'APP_OWNER', object_name => 'AI_DOC_EMBEDDINGS', policy_name => 'SYZYGY_VECTOR_VPD', policy_function => 'SYZYGY_VECTOR_TENANT_VPD', statement_types => 'SELECT,INSERT,UPDATE', policy_type => DBMS_RLS.DYNAMIC);`,
       `-- EXEC DBMS_CLOUD_AI.CREATE_PROFILE(profile_name => 'SYZYGY_SELECT_AI_SAFE', attributes => '{"provider":"oci","object_list":[{"owner":"APP_OWNER","name":"V_PUBLIC_CATALOG_SAFE"}]}');`,
-      `-- ONNX Embedding Model SHA-512 Verification Wrapper before DBMS_VECTOR.LOAD_ONNX_MODEL:`,
       `CREATE OR REPLACE PROCEDURE syzygy_load_onnx_verified (`,
       `  p_dir_name        IN VARCHAR2,`,
       `  p_file_name       IN VARCHAR2,`,
@@ -563,7 +632,7 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
     );
   }
 
-  lines.push(`PROMPT === 01_apply_hardening.sql completed safely (zero destructive DDL). ===`);
+  lines.push(`PROMPT === 01_apply_hardening.sql completed safely (non-destructive). ===`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -571,6 +640,17 @@ function buildApplyHardeningSql(ver, topo, pqcMode, dbName) {
  * Generate 02_rollback_hardening.sql (safe state restoration, zero destructive DDL).
  */
 function buildRollbackSql(ver, topo, dbName) {
+  if (topo.readOnlyReplica) {
+    return `-- =============================================================================
+-- 02_rollback_hardening.sql — [TOPO-GUARD: ORACLE TRUE CACHE READ-ONLY TIER]
+-- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
+-- =============================================================================
+-- No write DDL was executed on the True Cache read-only tier.
+-- Restore previous sqlnet.ora / listener.ora backup if transport rollback is required.
+PROMPT === True Cache rollback check complete (zero write DDL). ===
+`;
+  }
+
   const lines = [
     `-- =============================================================================`,
     `-- 02_rollback_hardening.sql`,
@@ -611,13 +691,12 @@ function buildRollbackSql(ver, topo, dbName) {
   if (topo.usesRdsAdmin) {
     lines.push(
       `-- [3] AWS RDS Rollback via rdsadmin.rdsadmin_util (never raw SYS privilege escalation)`,
-      `-- Re-grant only specific vetted application package if a legacy dependency breaks:`,
       `-- EXEC rdsadmin.rdsadmin_util.grant_sys_object(p_obj_name => 'UTL_FILE', p_grantee => 'APP_LEGACY_ROLE', p_privilege => 'EXECUTE');`,
       ``
     );
   } else if (topo.usesDbmsCloudAdmin) {
     lines.push(
-      `-- [3] OCI Autonomous Database Rollback via ADMIN / DBMS_CLOUD_ADMIN`,
+      `-- [3] Managed Cloud Rollback via ADMIN / DBMS_CLOUD_ADMIN`,
       `BEGIN`,
       `  DBMS_CLOUD_ADMIN.MODIFY_DATABASE_PARAMETER(parameter_name => 'GLOBAL_NAMES', parameter_value => 'FALSE');`,
       `EXCEPTION WHEN OTHERS THEN NULL;`,
@@ -629,7 +708,7 @@ function buildRollbackSql(ver, topo, dbName) {
     lines.push(
       `-- [3] Reassign Affected Users to Previous Profile if Legacy Auth Issue Occurs`,
       `-- ALTER USER <app_user> PROFILE DEFAULT;`,
-      `-- Re-grant specific packages only to named roles (NEVER back to PUBLIC).`,
+      `-- Re-grant specific packages only to named bridge roles (NEVER back to PUBLIC).`,
       ``
     );
   }
@@ -639,7 +718,8 @@ function buildRollbackSql(ver, topo, dbName) {
 }
 
 /**
- * Build matched PQC-safe sqlnet.ora and listener.ora with zero parity drift.
+ * Build matched PQC-safe sqlnet.ora and listener.ora with official Oracle category tokens
+ * and zero parity drift.
  */
 function buildSqlnetAndListener(ver, topo, pqcMode, listenerName, walletRoot) {
   const kex = resolveKexGroups(pqcMode);
@@ -679,7 +759,7 @@ function buildSqlnetAndListener(ver, topo, pqcMode, listenerName, walletRoot) {
     `TCP.VALIDNODE_CHECKING = YES`,
     `TCP.INVITED_NODES = (127.0.0.1, 10.10.0.10, 10.10.0.11)`,
     ``,
-    `# Post-Quantum TLS 1.3 Mutual Authentication (FIPS 203 ML-KEM / CNSA 2.0)`,
+    `# Post-Quantum TLS 1.3 Mutual Authentication (Official Oracle Category Token Syntax)`,
     `TLS_VERSION = ${tlsVersion}`,
     `TLS_KEY_EXCHANGE_GROUPS = ${kex}`,
     `TLS_CIPHER_SUITES = ${cipherSuites}`,
@@ -750,12 +830,13 @@ function buildOrdsHardeningXml() {
 }
 
 /**
- * Build topology-specific IaC / configuration artifacts.
+ * Build topology-specific IaC / configuration artifacts for all 20 topologies.
  */
-function buildTopologyArtifacts(ver, topo, pqcMode, listenerName, walletRoot, dbName) {
+function buildTopologyArtifacts(ver, topo, pqcMode, listenerName, walletRoot, dbName, multiRegionDr = false) {
   const files = {};
   const kex = resolveKexGroups(pqcMode);
 
+  // --- Topologies WITHOUT OS sqlnet.ora/listener.ora ---
   if (topo.id === 'aws-rds-oracle') {
     files['rds_option_group.tf'] = `# =============================================================================
 # rds_option_group.tf — Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
@@ -765,6 +846,7 @@ function buildTopologyArtifacts(ver, topo, pqcMode, listenerName, walletRoot, db
 
 resource "aws_kms_key" "oracle_rds_cmek" {
   description             = "Customer-managed KMS key for Oracle RDS ${dbName} (AES-256)"
+  multi_region            = ${Boolean(multiRegionDr)}
   enable_key_rotation     = true
   deletion_window_in_days = 30
 }
@@ -841,15 +923,15 @@ resource "aws_security_group" "oracle_rds_tcps_only" {
 }
 
 resource "aws_db_instance" "oracle_hardened" {
-  identifier                  = "syzygy-${dbName.toLowerCase()}"
-  engine                      = "oracle-ee"
-  option_group_name           = aws_db_option_group.oracle_hardened.name
-  storage_encrypted           = true
-  kms_key_id                  = aws_kms_key.oracle_rds_cmek.arn
-  publicly_accessible         = false
-  vpc_security_group_ids      = [aws_security_group.oracle_rds_tcps_only.id]
-  deletion_protection         = true
-  backup_retention_period     = 35
+  identifier                      = "syzygy-${dbName.toLowerCase()}"
+  engine                          = "oracle-ee"
+  option_group_name               = aws_db_option_group.oracle_hardened.name
+  storage_encrypted               = true
+  kms_key_id                      = aws_kms_key.oracle_rds_cmek.arn
+  publicly_accessible             = false
+  vpc_security_group_ids          = [aws_security_group.oracle_rds_tcps_only.id]
+  deletion_protection             = true
+  backup_retention_period         = 35
   enabled_cloudwatch_logs_exports = ["alert", "audit", "listener", "trace"]
 }
 `;
@@ -859,7 +941,7 @@ resource "aws_db_instance" "oracle_hardened" {
   if (topo.id === 'oci-autonomous') {
     files['oci_adb_security.json'] = `${JSON.stringify(
       {
-        schema: 'syzygy-oci-adb-security/v2.0.0',
+        schema: 'syzygy-oci-adb-security/v3.0.0',
         topology: 'oci-autonomous',
         oracleVersion: ver.id,
         cisBenchmark: 'CIS-OCI-3.1.0',
@@ -876,8 +958,9 @@ resource "aws_db_instance" "oracle_hardened" {
             kms_key_id: 'ocid1.key.oc1.eu-frankfurt-1.replace_hsm_cmek',
             vault_id: 'ocid1.vault.oc1.eu-frankfurt-1.replace_oci_vault',
             protection_mode: 'HSM',
-            cipher: ver.supportsAes256XtsTde ? 'AES-256-XTS' : 'AES256',
+            cipher: ver.supportsAes256XtsTde ? 'AES256 (XTS)' : 'AES256',
           },
+          backupRetentionLock: true,
           dataSafeRegistered: true,
           tlsMinimumVersion: ver.supportsTls13Pqc ? '1.3' : '1.2',
           pqcKeyExchangeGroups: kex,
@@ -890,17 +973,140 @@ resource "aws_db_instance" "oracle_hardened" {
     return files;
   }
 
-  // All remaining 10 topologies support OS/node sqlnet.ora & listener.ora
+  if (topo.id === 'iceberg-vector-lakehouse') {
+    files['iceberg_lakehouse_security.sql'] = `-- =============================================================================
+-- iceberg_lakehouse_security.sql — Apache Iceberg AI Lakehouse & External VECTOR
+-- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION} (TOPO-GUARD: ZERO SYSDBA / ZERO OS FILE)
+-- Verified Oracle 26ai JSON format syntax: format => '{"access_protocol":{"protocol_type":"iceberg"}}'
+-- =============================================================================
+-- [1] Pin HTTPS-only Iceberg REST Catalog (Polaris / Unity / AWS Glue) in DBA_HOST_ACES:
+-- BEGIN
+--   DBMS_NETWORK_ACL_ADMIN.APPEND_HOST_ACE(
+--     host       => 'iceberg-catalog.internal',
+--     lower_port => 443,
+--     upper_port => 443,
+--     ace        => xs$ace_type(privilege_list => xs$name_list('http'), principal_name => 'LAKEHOUSE_ROLE', principal_type => xs_acl.ptype_db)
+--   );
+-- END;
+-- /
+-- [2] External Iceberg VECTOR Table Template (Short-Lived Resource Principal / OAuth2, SSE-KMS CMEK Bucket):
+-- BEGIN
+--   DBMS_CLOUD.CREATE_EXTERNAL_TABLE(
+--     table_name      => 'EXT_ICEBERG_VECTORS_SAFE',
+--     credential_name => 'OCI$RESOURCE_PRINCIPAL',
+--     file_uri_list   => 'https://objectstorage.eu-frankfurt-1.oraclecloud.com/n/ns/b/sovereign-cmek-iceberg/o/metadata/v1.metadata.json',
+--     format          => '{"access_protocol":{"protocol_type":"iceberg"}}'
+--   );
+-- END;
+-- /
+`;
+    return files;
+  }
+
+  // --- Dedicated Proxy / Replication / Resilience Control Planes (Zero DB SQL on CMAN!) ---
+  if (topo.id === 'cman-dmz-proxy') {
+    const legacyTarget = ['11g', '12c', '18c', '21c'].includes(ver.id) ? ver.id : '12c';
+    const airbag = compileLegacyAirbag({
+      legacyVersion: legacyTarget,
+      mode: 'cman',
+      targetHost: `${dbName.toLowerCase()}-db.internal`,
+      targetPort: legacyTarget === '11g' ? 1521 : 2484,
+      listenPort: 2484,
+      pqcMode: pqcMode === 'pure-ml-kem' ? 'pure-ml-kem' : 'hybrid',
+      walletDir: walletRoot,
+    });
+    Object.assign(files, airbag.artifacts?.files || {});
+    delete files['manifest.json'];
+    files['cmctl_hardening.sh'] = `#!/usr/bin/env bash
+# cmctl_hardening.sh — Oracle Connection Manager 26ai DMZ Proxy Verification
+# Zero DB SQL emitted on CMAN proxy tier (TOPO-GUARD).
+set -euo pipefail
+cmctl show status
+cmctl show rules
+`;
+    return files;
+  }
+
+  if (topo.id === 'goldengate-xstream') {
+    files['goldengate_ma_security.json'] = `${JSON.stringify(
+      {
+        schema: 'syzygy-goldengate-ma-security/v3.0.0',
+        topology: 'goldengate-xstream',
+        oracleVersion: ver.id,
+        cveMitigations: ['CVE-2026-2332', 'CVE-2026-91517'],
+        deployment: {
+          tlsVersion: '1.3',
+          tlsKeyExchangeGroups: kex,
+          reverseProxyMtlsRequired: true,
+          http11RequestSmugglingNormalization: true,
+          certificateAccessControlList: true,
+          distributionPathProtocol: 'wss',
+          targetInitiatedDistributionPath: true,
+          encryptTrail: 'AES256',
+          masterKeyStore: 'OKV_OR_OCI_VAULT',
+        },
+      },
+      null,
+      2
+    )}\n`;
+    files['goldengate_extract_aes256.prm'] = `-- GoldenGate Microservices Hardened Extract (${PACKAGE_NAME} v${PACKAGE_VERSION})
+EXTRACT EXT_${dbName.slice(0, 4).toUpperCase()}
+USERIDALIAS ogg_least_priv_alias DOMAIN OracleGoldenGate
+ENCRYPTTRAIL AES256
+-- Explicit table allow-list (never wildcard TABLE *.*) and sovereign exclusions:
+TABLE APP_OWNER.ORDERS;
+TABLEEXCLUDE SOVEREIGN_PII.*;
+`;
+    return files;
+  }
+
+  if (topo.id === 'zdlra-cyber-vault') {
+    files['zdlra_compliance_policy.sql'] = `-- =============================================================================
+-- zdlra_compliance_policy.sql — ZDLRA Air-Gapped Cyber Vault & Compliance Lock
+-- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION} (Execute as RA_ADMIN — ZERO SYSDBA)
+-- Note: autotune_reserved_space => 'NO' prevents official Oracle ZDLRA conflict.
+-- =============================================================================
+BEGIN
+  DBMS_RA.CREATE_PROTECTION_POLICY(
+    protection_policy_name   => 'SYZYGY_DORA_COMPLIANCE_35D',
+    storage_location_name    => 'DELTA',
+    recovery_window_goal     => INTERVAL '35' DAY,
+    recovery_window_compliance => INTERVAL '35' DAY,
+    keep_compliance          => 'YES',
+    guaranteed_copy          => 'YES',
+    autotune_reserved_space  => 'NO',
+    allow_backup_deletion    => 'NO'
+  );
+END;
+/
+-- Per-database Virtual Private Catalog (VPC) isolation:
+-- EXEC DBMS_RA.GRANT_DB_ACCESS(db_unique_name => '${dbName}', username => 'VPC_${dbName}');
+`;
+    files['cleanroom_validate.rman'] = `# =============================================================================
+# cleanroom_validate.rman — RANSOM-BREAKER v3 Non-Destructive IRE Validation
+# Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION} | Target: ${dbName}
+# =============================================================================
+RUN {
+  CONFIGURE ENCRYPTION FOR DATABASE ON;
+  CONFIGURE ENCRYPTION ALGORITHM 'AES256';
+  RESTORE DATABASE PREVIEW SUMMARY;
+  VALIDATE DATABASE CHECK LOGICAL;
+}
+`;
+    return files;
+  }
+
+  // --- Remaining topologies support OS/node sqlnet.ora & listener.ora ---
   Object.assign(files, buildSqlnetAndListener(ver, topo, pqcMode, listenerName, walletRoot));
 
   if (topo.id === 'oracle-db-at-aws') {
     files['oracle_db_at_aws_kms.tf'] = `# =============================================================================
-# oracle_db_at_aws_kms.tf — Oracle Database@AWS Multi-Region KMS & ODB Network
+# oracle_db_at_aws_kms.tf — Oracle Database@AWS KMS (Single-Region Default) & ODB Network
 # =============================================================================
 
-resource "aws_kms_key" "oracle_db_at_aws_mrk" {
-  description             = "Multi-Region KMS Key for Oracle Database@AWS (${dbName})"
-  multi_region            = true
+resource "aws_kms_key" "oracle_db_at_aws_cmek" {
+  description             = "CMEK for Oracle Database@AWS (${dbName})"
+  multi_region            = ${Boolean(multiRegionDr)}
   enable_key_rotation     = true
   deletion_window_in_days = 30
 }
@@ -917,7 +1123,7 @@ resource "aws_odb_network" "oracle_private_odb" {
   } else if (topo.id === 'oracle-db-at-azure') {
     files['azure_arc_managed_hsm.json'] = `${JSON.stringify(
       {
-        schema: 'syzygy-oracle-db-at-azure/v2.0.0',
+        schema: 'syzygy-oracle-db-at-azure/v3.0.0',
         topology: 'oracle-db-at-azure',
         oracleVersion: ver.id,
         resourceProvider: 'Microsoft.OracleDatabase',
@@ -935,7 +1141,7 @@ resource "aws_odb_network" "oracle_private_odb" {
           publicNetworkAccess: 'Disabled',
           enablePurgeProtection: true,
           softDeleteRetentionInDays: 90,
-          tdeCipher: ver.supportsAes256XtsTde ? 'AES-256-XTS' : 'AES256',
+          tdeCipher: ver.supportsAes256XtsTde ? 'AES256 (XTS)' : 'AES256',
         },
         pqcTransport: {
           tlsVersion: ver.supportsTls13Pqc ? '1.3' : '1.2',
@@ -966,7 +1172,6 @@ resource "google_kms_crypto_key" "oracle_cloud_ekm" {
   }
 }
 
-# Bind Oracle Database@GCP ODB Network & Cloud EKM CMEK key
 locals {
   odbNetwork          = "projects/\${var.project_id}/locations/\${var.region}/odbNetworks/syzygy-odb-net"
   kms_key_name        = google_kms_crypto_key.oracle_cloud_ekm.id
@@ -975,10 +1180,11 @@ locals {
 `;
   } else if (topo.id === 'kubernetes-oraoperator') {
     files['k8s_oraoperator_hardened.yaml'] = `# =============================================================================
-# k8s_oraoperator_hardened.yaml — Oracle Database Operator (OraOperator v2.2+)
-# Zero raw base64 TDE secrets in Git | PodSecurity: restricted | Default-Deny NetPol
+# k8s_oraoperator_hardened.yaml — Oracle AI Database Operator (OraOperator v2.3+)
+# Verified v2.3+ CRDs: SingleInstanceDatabase (database.oracle.com/v4), OrdsSrvs, PrivateAi (privateai.oracle.com/v4)
+# Zero raw base64 TDE secrets in Git | WATCH_NAMESPACE scoped RBAC | PodSecurity: restricted
 # =============================================================================
-apiVersion: database.oracle.com/v1alpha1
+apiVersion: database.oracle.com/v4
 kind: SingleInstanceDatabase
 metadata:
   name: syzygy-${dbName.toLowerCase()}
@@ -1055,15 +1261,13 @@ spec:
   } else if (topo.id === 'exadata-exascale') {
     files['exadata_cellcli_hardening.sh'] = `#!/usr/bin/env bash
 # =============================================================================
-# exadata_cellcli_hardening.sh — Exadata / Exascale CellCLI & DBMCLI Hardening
+# exadata_cellcli_hardening.sh — Exadata / Exascale X11M CellCLI & DBMCLI Hardening
 # Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
 # =============================================================================
 set -euo pipefail
 
 echo "[1/4] Enforce disabled direct root SSH across compute & storage nodes (sshd_config)"
-# Verify PermitRootLogin no on all nodes:
 # dcli -g ~/all_group -l celladmin "sudo grep -E '^PermitRootLogin' /etc/ssh/sshd_config"
-# Expected: PermitRootLogin no
 
 echo "[2/4] Configure TLS-encrypted syslog (RFC 5425) on Storage Cells & DB Nodes"
 cat <<'CELLCLI'
@@ -1078,22 +1282,101 @@ ALTER DBSERVER syslogconf = ('@@siem-worm.internal:6514;tls')
 LIST DBSERVER ATTRIBUTES name, status, syslogconf
 DBMCLI
 
-echo "[4/4] Enforce ASM Diskgroup Scoped Security"
-# SQL (ASM instance):
+echo "[4/4] Enforce ASM Diskgroup Scoped Security & AHF >= 26.9 Confinement"
 # ALTER DISKGROUP DATA SET ATTRIBUTE 'access_control.enabled' = 'TRUE';
-# ALTER DISKGROUP RECO SET ATTRIBUTE 'access_control.enabled' = 'TRUE';
+# ahfctl statusahf && tfactl access lsusers
+`;
+  } else if (topo.id === 'exadb-cc-opctl') {
+    // TOPO-GUARD: ZERO customer Dom0/CellCLI root mutations — declarative OCI OpCtl Terraform only!
+    files['exadb_cc_opctl.tf'] = `# =============================================================================
+# exadb_cc_opctl.tf — Exadata Cloud@Customer (ExaDB-C@C) Operator Access Control
+# Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
+# TOPO-GUARD: Zero customer Dom0/CellCLI root mutations; all operator actions gated by OpCtl.
+# =============================================================================
+
+resource "oci_operator_access_control_operator_control" "syzygy_sovereign_opctl" {
+  compartment_id        = var.compartment_ocid
+  operator_control_name = "syzygy-exadb-cc-${dbName.toLowerCase()}-opctl"
+  resource_type         = "EXACC"
+  is_fully_pre_approved = false
+  approver_groups_list  = [var.customer_security_approver_group_ocid]
+  email_id_list         = [var.soc_approval_email]
+  system_message        = "Mandatory customer MFA break-glass approval required for ExaDB-C@C access."
+}
+
+resource "oci_operator_access_control_operator_control_assignment" "syzygy_exacc_bind" {
+  compartment_id                  = var.compartment_ocid
+  operator_control_id             = oci_operator_access_control_operator_control.syzygy_sovereign_opctl.id
+  resource_id                     = var.exadata_infrastructure_ocid
+  resource_compartment_id         = var.compartment_ocid
+  resource_name                   = "syzygy-exacc-${dbName.toLowerCase()}"
+  resource_type                   = "EXACC"
+  is_enforced_always              = true
+  is_log_forwarded                = true
+  remote_syslog_server_address    = var.customer_siem_syslog_ip
+  remote_syslog_server_port       = 6514
+  remote_syslog_server_ca_cert    = var.customer_siem_ca_cert_pem
+}
 `;
   } else if (topo.id === 'dataguard-adg') {
     files['dataguard_tcps_redo.dgmgrl'] = `-- =============================================================================
 -- dataguard_tcps_redo.dgmgrl — Data Guard TCPS PQC Redo Transport & TDE Sync
 -- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
 -- =============================================================================
--- Prerequisite: Both Primary and Standby share synchronized OKV TDE Master Key.
 EDIT DATABASE '${dbName}_PRIM' SET PROPERTY RedoRoutes = '(LOCAL : ${dbName}_STBY SYNC)';
 EDIT DATABASE '${dbName}_PRIM' SET PROPERTY StaticConnectIdentifier = '(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=prim-db.internal)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=${dbName}_PRIM_DGMGRL)))';
 EDIT DATABASE '${dbName}_STBY' SET PROPERTY StaticConnectIdentifier = '(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=stby-db.internal)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=${dbName}_STBY_DGMGRL)))';
 SHOW CONFIGURATION VERBOSE;
 VALIDATE DATABASE VERBOSE '${dbName}_STBY';
+`;
+  } else if (topo.id === 'globally-distributed-raft') {
+    files['gdsctl_raft_hardening.sh'] = `#!/usr/bin/env bash
+# =============================================================================
+# gdsctl_raft_hardening.sh — Oracle Globally Distributed AI DB (RAFT Sharding)
+# Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
+# =============================================================================
+set -euo pipefail
+gdsctl config shard
+gdsctl status ru
+gdsctl config vncr
+gdsctl status gsm
+`;
+  } else if (topo.id === 'true-cache') {
+    files['true_cache_tcps_redo.conf'] = `# =============================================================================
+# true_cache_tcps_redo.conf — Oracle True Cache Read-Only Transport Parity
+# Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
+# =============================================================================
+TRUE_CACHE_ROLE = READ_ONLY_WITH_APPLY
+PRIMARY_REDO_PROTOCOL = TCPS
+PRIMARY_REDO_PORT = 2484
+TLS_VERSION = ${ver.supportsTls13Pqc ? '1.3' : '1.2'}
+TLS_KEY_EXCHANGE_GROUPS = ${kex}
+TLS_CLIENT_AUTHENTICATION = TRUE
+`;
+  } else if (topo.id === 'oci-basedb-ocvs-ec2') {
+    files['oci_basedb_ocvs_ec2_hardening.tf'] = `# =============================================================================
+# oci_basedb_ocvs_ec2_hardening.tf — OCI BaseDB, OCVS & AWS EC2 BYOL Baseline
+# Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
+# Single-region KMS default: multi_region = ${Boolean(multiRegionDr)}
+# =============================================================================
+
+# OCI BaseDB Private Subnet + Vault CMEK Reference (oci_database_db_system):
+#   subnet_id       = var.private_db_subnet_ocid
+#   nsg_ids         = [var.tcps_2484_only_nsg_ocid]
+#   kms_key_id      = var.oci_vault_hsm_cmek_ocid
+#
+# OCVS Hardening Reference (oci_ocvp_sddc):
+#   nsx_microsegmentation   = true
+#   esxi_lockdown_mode      = "normal"
+#   cluster_affinity_pinning = true
+#
+# AWS EC2 BYOL Single-Region CMEK & IMDSv2 Reference:
+resource "aws_kms_key" "oracle_byol_cmek" {
+  description             = "CMEK for Oracle BYOL ${dbName}"
+  multi_region            = ${Boolean(multiRegionDr)}
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+}
 `;
   } else if (topo.id === 'rac-cluster') {
     files['rac_scan_interconnect_hardening.sh'] = `#!/usr/bin/env bash
@@ -1110,17 +1393,17 @@ echo "[2/3] Bind SCAN Listener Strictly to TCPS Port 2484 (Remove Plaintext 1521
 # srvctl modify scan_listener -p TCPS:2484
 # srvctl modify listener -l LISTENER -p TCPS:2484
 
-echo "[3/3] Verify Cluster Interconnect Encryption & CRS Status"
+echo "[3/3] Verify Cluster Interconnect Encryption, CRS & AHF >= 26.9 Status"
 crsctl check cluster -all
 `;
   } else if (topo.id === 'hybrid-scif-hsm') {
-    files['scif_pkcs11_hsm_tde.conf'] = `# =============================================================================
-# scif_pkcs11_hsm_tde.conf — Air-Gapped SCIF FIPS 140-3 Level 4 PKCS#11 HSM
+    files['sovereign_pkcs11_hsm_tde.conf'] = `# =============================================================================
+# sovereign_pkcs11_hsm_tde.conf — Air-Gapped Sovereign FIPS 140-3 Level 4 PKCS#11 HSM
 # Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
 # =============================================================================
 HSM_FIPS_LEVEL = 140-3-LEVEL-4
 HSM_PKCS11_LIBRARY = /opt/oracle/extapi/64/hsm/vendor/libpkcs11.so
-TDE_CIPHER = ${ver.supportsAes256XtsTde ? 'AES-256-XTS' : 'AES256'}
+TDE_CIPHER = ${ver.supportsAes256XtsTde ? 'AES256 (XTS)' : 'AES256'}
 TLS_VERSION = ${ver.supportsTls13Pqc ? '1.3' : '1.2'}
 TLS_KEY_EXCHANGE_GROUPS = ${kex}
 TLS_CIPHER_SUITES = TLS_AES_256_GCM_SHA384
@@ -1134,7 +1417,7 @@ WORM_BACKUP_OBJECT_LOCK_MODE = COMPLIANCE
 }
 
 /**
- * Compile a complete TOPO-GUARD Oracle Hardening Pack for any of the 7 versions x 12 topologies.
+ * Compile a complete TOPO-GUARD Oracle Hardening Pack for any of the 7 versions x 20 topologies (140 cells).
  * @param {{
  *   version?: string,
  *   topology?: string,
@@ -1142,6 +1425,7 @@ WORM_BACKUP_OBJECT_LOCK_MODE = COMPLIANCE
  *   listenerName?: string,
  *   walletRoot?: string,
  *   dbName?: string,
+ *   multiRegionDr?: boolean,
  *   outputDir?: string | null
  * }} [options]
  */
@@ -1157,16 +1441,35 @@ export function generateHardeningPack(options = {}) {
 
   const listenerName = String(options.listenerName || 'LISTENER').replace(/[^A-Z0-9_]/gi, '');
   const dbName = String(options.dbName || 'ORCL').replace(/[^A-Z0-9_]/gi, '');
-  const walletRoot =
-    options.walletRoot || `/u01/app/oracle/admin/${dbName}/wallet`;
+  const walletRoot = options.walletRoot || `/u01/app/oracle/admin/${dbName}/wallet`;
+  const multiRegionDr = Boolean(options.multiRegionDr);
 
-  const files = {
-    '00_preflight_readonly_audit.sql': buildPreflightSql(ver, topo, dbName),
-    '01_apply_hardening.sql': buildApplyHardeningSql(ver, topo, pqcMode, dbName),
-    '02_rollback_hardening.sql': buildRollbackSql(ver, topo, dbName),
-    ...buildTopologyArtifacts(ver, topo, pqcMode, listenerName, walletRoot, dbName),
-    'ords_hardening_pool.xml': buildOrdsHardeningXml(),
-  };
+  const topoFiles = buildTopologyArtifacts(
+    ver,
+    topo,
+    pqcMode,
+    listenerName,
+    walletRoot,
+    dbName,
+    multiRegionDr
+  );
+
+  let files;
+  if (topo.id === 'cman-dmz-proxy') {
+    // TOPO-GUARD: ZERO DB SQL emitted on CMAN DMZ proxy tier!
+    files = { ...topoFiles };
+  } else if (topo.id === 'goldengate-xstream' || topo.id === 'zdlra-cyber-vault') {
+    // Specialized control planes: emit control-plane artifacts only (zero raw DB SYSDBA SQL)
+    files = { ...topoFiles };
+  } else {
+    files = {
+      '00_preflight_readonly_audit.sql': buildPreflightSql(ver, topo, dbName),
+      '01_apply_hardening.sql': buildApplyHardeningSql(ver, topo, pqcMode, dbName),
+      '02_rollback_hardening.sql': buildRollbackSql(ver, topo, dbName),
+      ...topoFiles,
+      'ords_hardening_pool.xml': buildOrdsHardeningXml(),
+    };
+  }
 
   const metadata = {
     packType: 'TOPO-GUARD-HARDENING-PACK',
@@ -1175,11 +1478,15 @@ export function generateHardeningPack(options = {}) {
     topology: topo.id,
     topologyDisplayName: topo.displayName,
     pqcMode,
+    tlsKeyExchangeGroups: resolveKexGroups(pqcMode),
     dbName,
     hasSysdba: topo.hasSysdba,
     hasOsSqlnetAccess: topo.hasOsSqlnetAccess,
+    hasCustomerDom0Access: topo.hasCustomerDom0Access,
+    readOnlyReplica: topo.readOnlyReplica,
     usesRdsAdmin: topo.usesRdsAdmin,
     usesDbmsCloudAdmin: topo.usesDbmsCloudAdmin,
+    tdeSqlToken: ver.tdeSqlAlgorithmToken,
     tdeCipher: ver.supportsAes256XtsTde ? 'AES-256-XTS' : 'AES256',
   };
 
@@ -1206,8 +1513,8 @@ export function generateHardeningPack(options = {}) {
 }
 
 /**
- * Generate a topology-safe Emergency Incident Containment & RANSOM-BREAKER WORM RMAN PITR Playbook.
- * Strictly non-destructive (ZERO DROP TABLE, TRUNCATE, or broad DELETE).
+ * Generate a topology-safe Emergency Incident Containment & RANSOM-BREAKER v3 WORM RMAN PITR Playbook
+ * across all 7 versions x 20 topologies. Strictly non-destructive.
  * @param {{ topology?: string, version?: string, dbName?: string, outputDir?: string | null }} [options]
  */
 export function generateEmergencyPlaybook(options = {}) {
@@ -1215,15 +1522,42 @@ export function generateEmergencyPlaybook(options = {}) {
   const topo = getDeploymentTopology(options.topology || 'onprem-linux');
   const dbName = String(options.dbName || 'ORCL').replace(/[^A-Z0-9_]/gi, '');
 
-  // 1. emergency_containment.sql (topology-safe, zero SYSDBA on RDS/ADB!)
+  // 1. emergency_containment.sql (topology-safe, zero SYSDBA on restricted topologies, zero V$ENCRYPTION_WALLET!)
   let containmentSql = `-- =============================================================================
--- emergency_containment.sql — RANSOM-BREAKER Active Incident Containment
+-- emergency_containment.sql — RANSOM-BREAKER v3 Active Incident Containment
 -- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
 -- Target: Oracle ${ver.id} on ${topo.displayName} (${topo.id})
--- Safety: Strictly non-destructive containment (forensic capture & isolation only)
+-- Safety: Strictly non-destructive containment (V$ENCRYPTION_WALLET omitted to prevent auto-open)
 -- =============================================================================
 WHENEVER SQLERROR CONTINUE
+`;
 
+  if (topo.id === 'cman-dmz-proxy') {
+    containmentSql += `
+-- [TOPO-GUARD: CMAN DMZ PROXY] Zero DB SQL executed on proxy tier.
+-- Execute emergency_isolation.sh (cmctl shutdown / RULE_LIST deny-all).
+`;
+  } else if (topo.id === 'goldengate-xstream') {
+    containmentSql += `
+-- [TOPO-GUARD: GOLDENGATE / XSTREAM] Zero SYSDBA SQL emitted.
+-- Halt Extracts & Distribution Paths via REST PATCH /services/v2/extracts and revoke Certificate ACLs.
+`;
+  } else if (topo.id === 'zdlra-cyber-vault') {
+    containmentSql += `
+-- [TOPO-GUARD: ZDLRA CYBER VAULT] Execute as RA_ADMIN (zero SYSDBA / zero backup deletion):
+-- Verify COMPLIANCE retention locks remain active during incident:
+SELECT policy_name, recovery_window_compliance, keep_compliance, guaranteed_copy
+  FROM ra_protection_policy;
+`;
+  } else if (topo.readOnlyReplica) {
+    containmentSql += `
+-- [TOPO-GUARD: TRUE CACHE READ-ONLY REPLICA] Zero write DDL emitted on cache tier.
+SELECT sid, serial#, username, osuser, machine, program, status, logon_time
+  FROM v$session WHERE type = 'USER' ORDER BY logon_time DESC;
+-- Isolate True Cache listener & purge volatile cache via emergency_isolation.sh; perform account locks on Primary.
+`;
+  } else {
+    containmentSql += `
 -- [1] Capture Volatile Forensic Session Evidence (Read-Only)
 SELECT sid, serial#, username, osuser, machine, program, status, logon_time
   FROM v$session
@@ -1233,43 +1567,39 @@ SELECT sid, serial#, username, osuser, machine, program, status, logon_time
 -- [2] Lock Suspected Compromised Application Accounts (Replace APP_COMPROMISED)
 -- ALTER USER APP_COMPROMISED ACCOUNT LOCK PASSWORD EXPIRE;
 `;
-
-  if (topo.usesRdsAdmin) {
-    containmentSql += `
+    if (topo.usesRdsAdmin) {
+      containmentSql += `
 -- [3] AWS RDS Safe Session Termination via rdsadmin.rdsadmin_util
--- Terminate active hostile sessions identified in step [1]:
 -- EXEC rdsadmin.rdsadmin_util.disconnect(sid => <SID>, serial => <SERIAL#>, method => 'IMMEDIATE');
 -- EXEC rdsadmin.rdsadmin_util.kill(sid => <SID>, serial => <SERIAL#>, method => 'IMMEDIATE');
--- Lock restricted session mode via RDS Parameter Group or rdsadmin_util.restricted_session:
 -- EXEC rdsadmin.rdsadmin_util.restricted_session(p_enable => TRUE);
 `;
-  } else if (topo.usesDbmsCloudAdmin) {
-    containmentSql += `
--- [3] OCI Autonomous Database Containment via ADMIN / DBMS_CLOUD_ADMIN
--- Revoke compromised network ACLs and lock untrusted accounts:
+    } else if (topo.usesDbmsCloudAdmin) {
+      containmentSql += `
+-- [3] Managed Cloud Containment via ADMIN / DBMS_CLOUD_ADMIN
 -- ALTER SYSTEM KILL SESSION '<SID>,<SERIAL#>' IMMEDIATE;
--- Rotate ADB wallet immediately via OCI Console/CLI to invalidate leaked mTLS client certificates.
--- Disable OCI Vault CMEK key version only after verifying clean WORM snapshot integrity.
+-- Rotate ADB wallet / revoke DBA_CREDENTIALS Iceberg tokens immediately via OCI Console/CLI.
 `;
-  } else {
-    containmentSql += `
+    } else {
+      containmentSql += `
 -- [3] Enable Restricted Session & Terminate Untrusted Sessions
 ALTER SYSTEM ENABLE RESTRICTED SESSION;
 -- ALTER SYSTEM DISCONNECT SESSION '<SID>,<SERIAL#>' IMMEDIATE;
 
 -- [4] Emergency TDE Master Keystore Close (Halts Unauthorized Decryption)
--- Execute ONLY after quiescing authorized writes and verifying WORM backup continuity:
+-- WARNING: Do NOT query V$ENCRYPTION_WALLET after closing (auto-opens auto-login external keystores!).
 -- ADMINISTER KEY MANAGEMENT SET KEYSTORE CLOSE IDENTIFIED BY EXTERNAL STORE;
 `;
-    if (ver.supportsSqlFirewall) {
-      containmentSql += `
+      if (ver.supportsSqlFirewall) {
+        containmentSql += `
 -- [5] Oracle ${ver.id} Emergency SQL Firewall Lockdown
 -- EXEC DBMS_SQL_FIREWALL.ENABLE_ALLOW_LIST(username => 'APP_SVC', enforce => DBMS_SQL_FIREWALL.ENFORCE_ALL, block => TRUE);
 `;
+      }
     }
   }
 
-  // 2. emergency_isolation.sh (Linux / Cloud CLI / K8s / Exadata)
+  // 2. emergency_isolation.sh (topology-aware isolation)
   let isolationSh = `#!/usr/bin/env bash
 # =============================================================================
 # emergency_isolation.sh — Network & Control-Plane Isolation (${topo.id})
@@ -1278,28 +1608,55 @@ ALTER SYSTEM ENABLE RESTRICTED SESSION;
 # =============================================================================
 set -euo pipefail
 
-echo "[SYZYGY-ORACLE-SHIELD] Initiating emergency network isolation for ${dbName} (${topo.id})"
+echo "[SYZYGY-ORACLE-SHIELD v3] Initiating emergency network isolation for ${dbName} (${topo.id})"
 `;
 
   if (topo.id === 'aws-rds-oracle') {
     isolationSh += `
-# Revoke all ingress on the RDS Security Group (pass SG_ID env var)
 SG_ID="\${SG_ID:?Set SG_ID to target AWS RDS Security Group ID}"
 aws ec2 describe-security-groups --group-ids "$SG_ID" --output json > "pre_isolation_sg_\$(date -u +%Y%m%dT%H%M%SZ).json"
 echo "Run to sever inbound TCP/TCPS traffic immediately:"
 echo "  aws ec2 revoke-security-group-ingress --group-id \$SG_ID --ip-permissions '\$(jq -c '.SecurityGroups[0].IpPermissions' pre_isolation_sg_*.json)'"
 `;
-  } else if (topo.id === 'oci-autonomous') {
+  } else if (topo.id === 'oci-autonomous' || topo.id === 'iceberg-vector-lakehouse') {
     isolationSh += `
-# Lock OCI Autonomous Database ACL to empty/bastion-only & rotate wallet
 ADB_OCID="\${ADB_OCID:?Set ADB_OCID to target OCI Autonomous Database OCID}"
-echo "Restricting OCI ADB network ACL to incident-response bastion only:"
+echo "Restricting OCI network ACL to incident-response bastion only:"
 echo "  oci db autonomous-database update --autonomous-database-id \$ADB_OCID --whitelisted-ips '[\"10.255.255.10/32\"]'"
 echo "  oci db autonomous-database rotate-wallet --autonomous-database-id \$ADB_OCID"
 `;
+  } else if (topo.id === 'exadb-cc-opctl') {
+    isolationSh += `
+# ExaDB-C@C Guest VM isolation + revoke active OCI Operator Access Control requests (zero Dom0 root mutations)
+echo "Revoke active OCI OpCtl Access Requests via OCI CLI and isolate Guest VM ingress on :1521/:2484"
+# oci opctl access-request revoke --access-request-id "\$ACCESS_REQ_OCID"
+# sudo nft add rule inet filter input tcp dport { 1521, 2484 } drop
+`;
+  } else if (topo.id === 'cman-dmz-proxy') {
+    isolationSh += `
+# Immediate CMAN 26ai DMZ proxy quarantine
+echo "Halting CMAN listener and applying DMZ nftables drop on :2484/:1521"
+# cmctl shutdown
+# sudo nft add rule inet filter input tcp dport { 1521, 2484 } drop
+`;
+  } else if (topo.id === 'goldengate-xstream') {
+    isolationSh += `
+# Halt GoldenGate Microservices Extracts & Distribution Paths via REST API v2
+echo "Run against GoldenGate Admin/Distribution Services:"
+echo "  curl --cacert ca.pem -X PATCH https://ogg.internal:9001/services/v2/extracts/EXT1 -d '{\"status\":\"stopped\"}'"
+`;
+  } else if (topo.id === 'zdlra-cyber-vault') {
+    isolationSh += `
+# Seal Cyber Vault air-gap replication window immediately
+echo "Sealing Cyber Vault replication link and verifying COMPLIANCE lock retention."
+`;
+  } else if (topo.id === 'globally-distributed-raft') {
+    isolationSh += `
+# Isolate compromised Shard Director (GSM) and inspect RAFT replication units
+echo "gdsctl stop gsm -gsm gsm_primary && gdsctl status ru"
+`;
   } else if (topo.id === 'kubernetes-oraoperator') {
     isolationSh += `
-# Apply emergency full default-deny NetworkPolicy in oracle-prod namespace
 NAMESPACE="\${NAMESPACE:-oracle-prod}"
 cat <<'EOF' | kubectl apply -n "$NAMESPACE" -f -
 apiVersion: networking.k8s.io/v1
@@ -1315,14 +1672,12 @@ EOF
 `;
   } else if (topo.id === 'exadata-exascale') {
     isolationSh += `
-# Exadata cell/compute isolation + ARM64/x86 host firewall lockdown
 echo "Isolating Exadata compute nodes via dcli firewall drop on :1521 and :2484"
 # dcli -g ~/dbs_group -l opc "sudo nft add rule inet filter input tcp dport { 1521, 2484 } drop"
 # dcli -g ~/cell_group -l celladmin "cellcli -e 'LIST QUARANTINE DETAIL'"
 `;
   } else {
     isolationSh += `
-# Host firewall immediate drop on Oracle Net ports 1521 & 2484
 if command -v nft >/dev/null 2>&1; then
   echo "Apply nftables quarantine rule:"
   echo "  sudo nft add table inet syzygy_quarantine"
@@ -1333,7 +1688,6 @@ elif command -v iptables >/dev/null 2>&1; then
   echo "  sudo iptables -I INPUT -p tcp -m multiport --dports 1521,2484 -j DROP"
 fi
 
-# Verify ARM64e / Neoverse PAC/FPAC hardware CFI when running on ARM64 Linux
 if [ "\$(uname -m)" = "aarch64" ] && [ -r /proc/cpuinfo ]; then
   grep -iE 'paca|pacg|fpac|bti' /proc/cpuinfo | head -n 2 || echo "WARNING: ARM64 PAC/FPAC flags not detected"
 fi
@@ -1348,7 +1702,7 @@ fi
 # =============================================================================
 $ErrorActionPreference = 'Stop'
 
-Write-Host "[SYZYGY-ORACLE-SHIELD] Blocking inbound Oracle Net TCP/TCPS ports 1521 & 2484"
+Write-Host "[SYZYGY-ORACLE-SHIELD v3] Blocking inbound Oracle Net TCP/TCPS ports 1521 & 2484"
 New-NetFirewallRule -DisplayName "SYZYGY-Emergency-Block-Oracle-1521-2484" \`
   -Direction Inbound -Protocol TCP -LocalPort 1521,2484 -Action Block -Profile Any
 
@@ -1363,9 +1717,9 @@ Get-Service -Name "Oracle*TNSListener*" -ErrorAction SilentlyContinue | ForEach-
 }
 `;
 
-  // 4. emergency_worm_rman_pitr.rman (RANSOM-BREAKER WORM Object Lock COMPLIANCE PITR)
+  // 4. emergency_worm_rman_pitr.rman (RANSOM-BREAKER v3 WORM COMPLIANCE RMAN PITR)
   const rmanPitr = `# =============================================================================
-# emergency_worm_rman_pitr.rman — RANSOM-BREAKER WORM COMPLIANCE RMAN PITR
+# emergency_worm_rman_pitr.rman — RANSOM-BREAKER v3 WORM COMPLIANCE RMAN PITR
 # Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
 # Target: Oracle ${ver.id} (${dbName}) | Backup Vault Lock: COMPLIANCE Mode
 # Safety: Validates encrypted AES256 WORM backups before point-in-time recovery.
@@ -1377,13 +1731,13 @@ RUN {
 
   # [2] Verify WORM Object Lock COMPLIANCE backup integrity (read-only preview)
   CROSSCHECK BACKUP;
-  VALIDATE DATABASE;
+  VALIDATE DATABASE CHECK LOGICAL;
   RESTORE DATABASE PREVIEW SUMMARY;
 }
 
-# [3] Execute Point-in-Time Recovery (PITR) to verified pre-incident timestamp:
+# [3] Execute Point-in-Time Recovery (PITR) inside IRE Clean Room to verified pre-incident timestamp:
 # RUN {
-#   SET UNTIL TIME "TO_DATE('2026-12-21 00:00:00','YYYY-MM-DD HH24:MI:SS')";
+#   SET UNTIL TIME "TO_DATE('2026-12-24 00:00:00','YYYY-MM-DD HH24:MI:SS')";
 #   RESTORE DATABASE;
 #   RECOVER DATABASE;
 # }
@@ -1398,7 +1752,7 @@ RUN {
   };
 
   const metadata = {
-    packType: 'RANSOM-BREAKER-EMERGENCY-PLAYBOOK',
+    packType: 'RANSOM-BREAKER-V3-EMERGENCY-PLAYBOOK',
     version: ver.id,
     topology: topo.id,
     dbName,
@@ -1427,116 +1781,292 @@ RUN {
 }
 
 /**
- * Generate a 100% READ-ONLY SQL*Plus / SQLcl JSON snapshot collector script.
- * Safe for execution on all 7 versions and all 12 topologies (zero mutations, zero SYSDBA required).
- * @param {{ version?: string, topology?: string, outputFile?: string | null }} [options]
+ * Generate a 100% READ-ONLY SQL*Plus / SQLcl JSON snapshot collector v3 script.
+ * Merges #396 §3 + #398 §2:
+ *   - SET TRANSACTION READ ONLY + DBMS_OUTPUT.PUT_LINE JSON streaming (zero ORA-01489 LISTAGG overflow)
+ *   - all_views / all_objects existence checks + EXCEPTION guards (zero ORA-00942)
+ *   - CIPHERMODE gated strictly to >=23ai (zero ORA-00904 on 11g–21c)
+ *   - V$VECTOR_GRAPH_INDEX_CHKPT & DBA_AI_AGENTS* gated strictly to oci-autonomous
+ *   - V$PWFILE_USERS gated strictly to topo.hasSysdba
+ *   - V$ENCRYPTION_WALLET strictly OMITTED unless options.allowWalletView === true (default false!)
+ *
+ * @param {{ version?: string, topology?: string, allowWalletView?: boolean, rowCap?: number, outputFile?: string | null }} [options]
  */
 export function generateReadOnlyCollectorSql(options = {}) {
   const ver = getOracleVersion(options.version || '19c');
   const topo = getDeploymentTopology(options.topology || 'onprem-linux');
+  const allowWalletView = Boolean(options.allowWalletView);
+  const rowCap = Math.max(100, Math.min(50000, Number(options.rowCap || 5000)));
+  const isAdb = topo.id === 'oci-autonomous';
+  const isZdlra = topo.id === 'zdlra-cyber-vault';
+  const isGte12 = ver.numericMajor >= 12;
+  const isGte18 = ver.numericMajor >= 18;
+  const isGte23 = ver.numericMajor >= 23;
+
+  const keyInfoSelect = ver.supportsCipherModeColumn
+    ? `'SELECT ''{"conId":'' || con_id || '',"masterKeyId":"'' || RAWTOHEX(masterkeyid) || ''","encryptionAlg":"'' || REPLACE(NVL(encryptionalg,''''),''"'',''\\"'') || ''","cipherMode":"'' || REPLACE(NVL(ciphermode,''''),''"'',''\\"'') || ''","activated":"'' || REPLACE(NVL(masterkey_activated,''''),''"'',''\\"'') || ''"}'' FROM v$database_key_info'`
+    : `'SELECT ''{"conId":'' || con_id || '',"masterKeyId":"'' || RAWTOHEX(masterkeyid) || ''","encryptionAlg":"'' || REPLACE(NVL(encryptionalg,''''),''"'',''\\"'') || ''","activated":"'' || REPLACE(NVL(masterkey_activated,''''),''"'',''\\"'') || ''"}'' FROM v$database_key_info'`;
+
+  const usersSelectSql = isGte12
+    ? `'SELECT ''{"username":"'' || username || ''","accountStatus":"'' || account_status || ''","passwordVersions":"'' || NVL(password_versions,'''') || ''","profile":"'' || profile || ''","authType":"'' || NVL(authentication_type,'''') || ''","common":"'' || common || ''","oracleMaintained":"'' || oracle_maintained || ''"}'' FROM dba_users ORDER BY username'`
+    : `'SELECT ''{"username":"'' || username || ''","accountStatus":"'' || account_status || ''","passwordVersions":"'' || NVL(password_versions,'''') || ''","profile":"'' || profile || ''","authType":"'' || NVL(authentication_type,'''') || ''"}'' FROM dba_users ORDER BY username'`;
 
   const sql = `-- =============================================================================
--- syzygy_readonly_collector.sql — 100% READ-ONLY Oracle JSON Snapshot Collector
+-- syzygy_readonly_collector.sql — 100% READ-ONLY Oracle JSON Snapshot Collector v3
 -- Generated by ${PACKAGE_NAME} v${PACKAGE_VERSION}
 -- Target Version  : ${ver.displayName}
 -- Target Topology : ${topo.displayName} (${topo.id})
+-- Safety Locks    : SET TRANSACTION READ ONLY | Zero ORA-00942 / ORA-01489
+--                   TDE schema: ${ver.supportsCipherModeColumn ? '23ai/26ai extended' : 'pre-23ai compatible'} | hasSysdba: ${topo.hasSysdba}
+--                   Wallet view opt-in: ${allowWalletView} (default FALSE to prevent auto-open)
 -- Usage (SQLcl / SQL*Plus):
 --   sqlplus -S audit_ro@//host:2484/SERVICE @syzygy_readonly_collector.sql
--- Feed resulting syzygy_oracle_snapshot.json directly into:
---   syzygy-oracle-hardening audit ./syzygy_oracle_snapshot.json --version ${ver.id} --topology ${topo.id}
--- Safety Guarantee: Strictly READ-ONLY SELECT statements. Zero DDL/DML mutations.
 -- =============================================================================
 SET TRANSACTION READ ONLY;
+SET SERVEROUTPUT ON SIZE UNLIMITED FORMAT WRAPPED
 SET PAGESIZE 0 LINESIZE 32767 TRIMSPOOL ON TRIMOUT ON HEADING OFF FEEDBACK OFF VERIFY OFF ECHO OFF TERMOUT OFF
+DEFINE syz_row_cap = ${rowCap}
 SPOOL syzygy_oracle_snapshot.json
 
-SELECT '{' FROM dual;
-SELECT '  "collector": "${PACKAGE_NAME}@${PACKAGE_VERSION}",' FROM dual;
-SELECT '  "targetVersion": "${ver.id}",' FROM dual;
-SELECT '  "targetTopology": "${topo.id}",' FROM dual;
+DECLARE
+  v_has    NUMBER;
+  v_first  BOOLEAN;
+  v_cnt    NUMBER;
+  c_ref    SYS_REFCURSOR;
+  v_line   VARCHAR2(32767);
 
-SELECT '  "database": {' ||
-       '"version": "' || MAX(version) || '", ' ||
-       '"collectedAt": "' || TO_CHAR(SYSTIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || '"' ||
-       '},'
-  FROM product_component_version
- WHERE product LIKE 'Oracle Database%';
+  FUNCTION jesc(p IN VARCHAR2) RETURN VARCHAR2 IS
+  BEGIN
+    RETURN REPLACE(REPLACE(REPLACE(REPLACE(NVL(p, ''), '\\', '\\\\'), '"', '\\"'), CHR(10), '\\n'), CHR(13), '');
+  END;
 
-SELECT '  "security": {' ||
-       '"legacy10gVerifiersCount": ' ||
-       (SELECT COUNT(*) FROM dba_users WHERE password_versions LIKE '%10G%') || ', ' ||
-       '"openDefaultAccounts": [' ||
-       NVL((SELECT LISTAGG('"' || username || '"', ',') WITHIN GROUP (ORDER BY username)
-              FROM dba_users
-             WHERE username IN ('SCOTT','HR','OE','SH','IX','PM','BI','ANONYMOUS','XDB','CTXSYS','MDSYS','DBSNMP')
-               AND account_status = 'OPEN'), '') || '], ' ||
-       '"publicDangerousGrants": [' ||
-       NVL((SELECT LISTAGG('"' || table_name || '"', ',') WITHIN GROUP (ORDER BY table_name)
-              FROM (SELECT DISTINCT table_name
-                      FROM dba_tab_privs
-                     WHERE grantee = 'PUBLIC'
-                       AND table_name IN ('UTL_FILE','UTL_HTTP','UTL_TCP','UTL_SMTP','DBMS_JAVA','DBMS_JAVA_TEST','DBMS_LOB','DBMS_RANDOM'))), '') || ']' ||
-       '},'
-  FROM dual;
+  PROCEDURE emit_query_array(p_key IN VARCHAR2, p_view IN VARCHAR2, p_sql IN VARCHAR2, p_trailing_comma IN BOOLEAN DEFAULT TRUE) IS
+    v_exists NUMBER := 0;
+  BEGIN
+    SELECT COUNT(*) INTO v_exists FROM all_views WHERE view_name = UPPER(p_view);
+    IF v_exists = 0 THEN
+      SELECT COUNT(*) INTO v_exists FROM all_objects WHERE object_name = UPPER(p_view) AND object_type IN ('VIEW','SYNONYM','TABLE');
+    END IF;
+    IF v_exists = 0 THEN
+      DBMS_OUTPUT.PUT_LINE('  "' || p_key || '": {"skipped": true, "reason": "VIEW_ABSENT_OR_NO_PRIV"}' || CASE WHEN p_trailing_comma THEN ',' ELSE '' END);
+      RETURN;
+    END IF;
+    DBMS_OUTPUT.PUT_LINE('  "' || p_key || '": [');
+    v_first := TRUE;
+    v_cnt := 0;
+    OPEN c_ref FOR p_sql;
+    LOOP
+      FETCH c_ref INTO v_line;
+      EXIT WHEN c_ref%NOTFOUND OR v_cnt >= &syz_row_cap;
+      IF NOT v_first THEN DBMS_OUTPUT.PUT_LINE(','); END IF;
+      DBMS_OUTPUT.PUT('    ' || v_line);
+      v_first := FALSE;
+      v_cnt := v_cnt + 1;
+    END LOOP;
+    CLOSE c_ref;
+    DBMS_OUTPUT.PUT_LINE('');
+    DBMS_OUTPUT.PUT_LINE('  ]' || CASE WHEN p_trailing_comma THEN ',' ELSE '' END);
+  EXCEPTION
+    WHEN OTHERS THEN
+      IF c_ref%ISOPEN THEN CLOSE c_ref; END IF;
+      DBMS_OUTPUT.PUT_LINE('  "' || p_key || '": {"skipped": true, "reason": "' || jesc(SQLERRM) || '"}' || CASE WHEN p_trailing_comma THEN ',' ELSE '' END);
+  END;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE('{');
+  DBMS_OUTPUT.PUT_LINE('  "schema": "https://syzygy-pqc.dev/schemas/oracle-shield-v3/collect-sql",');
+  DBMS_OUTPUT.PUT_LINE('  "collector": "${PACKAGE_NAME}@${PACKAGE_VERSION}",');
+  DBMS_OUTPUT.PUT_LINE('  "targetVersion": "${ver.id}",');
+  DBMS_OUTPUT.PUT_LINE('  "targetTopology": "${topo.id}",');
+  DBMS_OUTPUT.PUT_LINE('  "collectedAt": "' || TO_CHAR(SYSTIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || '",');
 
-SELECT '  "parameters": {' ||
-       NVL((SELECT LISTAGG('"' || name || '": "' || REPLACE(NVL(value, ''), '"', '\\"') || '"', ', ')
-                   WITHIN GROUP (ORDER BY name)
-              FROM v$parameter
-             WHERE name IN (
-               'audit_sys_operations',
-               'audit_trail',
-               'audit_syslog_level',
-               'sec_case_sensitive_logon',
-               'sec_max_failed_login_attempts',
-               'sec_return_server_release_banner',
-               'o7_dictionary_accessibility',
-               'remote_os_authent',
-               'remote_login_passwordfile',
-               'global_names',
-               'sql92_security',
-               'wallet_root',
-               'tde_configuration',
-               'vector_memory_size'
-             )), '') || '},'
-  FROM dual;
+  -- [1] Database Version & Parameters
+  emit_query_array('databaseVersion', 'PRODUCT_COMPONENT_VERSION',
+    'SELECT ''{"product":"'' || REPLACE(NVL(product,''''),''"'',''\\"'') || ''","version":"'' || REPLACE(NVL(version,''''),''"'',''\\"'') || ''","status":"'' || REPLACE(NVL(status,''''),''"'',''\\"'') || ''"}'' FROM product_component_version');
 
-SELECT '  "encryptedTablespaces": [' ||
-       NVL((SELECT LISTAGG('{"name":"' || tablespace_name || '","encrypted":"' || encrypted || '"}', ',')
-                   WITHIN GROUP (ORDER BY tablespace_name)
-              FROM dba_tablespaces), '') || '],'
-  FROM dual;
+  emit_query_array('parameters', 'V$PARAMETER',
+    'SELECT ''{"name":"'' || LOWER(name) || ''","value":"'' || REPLACE(NVL(value,''''),''"'',''\\"'') || ''"}'' FROM v$parameter WHERE name IN (' ||
+    '''audit_sys_operations'',''audit_trail'',''audit_syslog_level'',''sec_case_sensitive_logon'',''sec_max_failed_login_attempts'',''sec_return_server_release_banner'',' ||
+    '''o7_dictionary_accessibility'',''remote_os_authent'',''remote_login_passwordfile'',''global_names'',''sql92_security'',''wallet_root'',''tde_configuration'',' ||
+    '''tablespace_encryption'',''db_block_checksum'',''db_block_checking'',''db_lost_write_protect'',''dispatchers'',''pdb_lockdown'',''vector_memory_size'',' ||
+    '''mle_prog_languages'',''result_cache_integrity'',''result_cache_mode'',''sql_transpiler'',''error_message_details'',''allow_weak_crypto'',''hybrid_read_only'',' ||
+    '''identity_provider_type'',''identity_provider_config'') ORDER BY name');
 
-${
-  ver.supportsUnifiedAudit
-    ? `SELECT '  "unifiedAuditPolicies": [' ||
-       NVL((SELECT LISTAGG('"' || policy_name || '"', ',') WITHIN GROUP (ORDER BY policy_name)
-              FROM (SELECT DISTINCT policy_name FROM audit_unified_enabled_policies)), '') || '],'
-  FROM dual;`
-    : `SELECT '  "traditionalAuditOptionsCount": ' ||
-       (SELECT COUNT(*) FROM dba_stmt_audit_opts) || ','
-  FROM dual;`
-}
+  -- [2] Pathfinder & CBAC Identity / Privilege Graph Inputs
+  emit_query_array('users', 'DBA_USERS',
+    ${usersSelectSql});
 
-${
-  ver.supportsSqlFirewall
-    ? `SELECT '  "sqlFirewall": {"status": "' ||
-       NVL((SELECT MAX(status) FROM dba_sql_firewall_status), 'DISABLED') || '"},'
-  FROM dual;`
-    : `SELECT '  "sqlFirewall": null,' FROM dual;`
-}
+  emit_query_array('rolePrivs', 'DBA_ROLE_PRIVS',
+    'SELECT ''{"grantee":"'' || grantee || ''","grantedRole":"'' || granted_role || ''","adminOption":"'' || admin_option || ''"}'' FROM dba_role_privs');
 
-${
-  ver.supportsAiVector
-    ? `SELECT '  "aiVector": {"vectorColumnCount": ' ||
-       (SELECT COUNT(*) FROM dba_tab_columns WHERE data_type = 'VECTOR') ||
-       ', "vpdPolicyCount": ' ||
-       (SELECT COUNT(*) FROM dba_policies) || '}'
-  FROM dual;`
-    : `SELECT '  "aiVector": null' FROM dual;`
-}
+  emit_query_array('sysPrivs', 'DBA_SYS_PRIVS',
+    'SELECT ''{"grantee":"'' || grantee || ''","privilege":"'' || privilege || ''","adminOption":"'' || admin_option || ''"}'' FROM dba_sys_privs');
 
-SELECT '}' FROM dual;
+  emit_query_array('tabPrivs', 'DBA_TAB_PRIVS',
+    'SELECT ''{"grantee":"'' || grantee || ''","owner":"'' || owner || ''","tableName":"'' || table_name || ''","privilege":"'' || privilege || ''"}'' FROM dba_tab_privs WHERE grantee = ''PUBLIC'' OR privilege = ''INHERIT PRIVILEGES'' OR table_name IN (''UTL_FILE'',''UTL_HTTP'',''UTL_TCP'',''UTL_SMTP'',''DBMS_JAVA'',''DBMS_JAVA_TEST'',''DBMS_LOB'',''DBMS_RANDOM'',''DBMS_SCHEDULER'',''DBMS_MLE'',''DBMS_CLOUD'')');
+
+  emit_query_array('proxies', 'DBA_PROXIES',
+    'SELECT ''{"proxy":"'' || proxy || ''","client":"'' || client || ''"}'' FROM dba_proxies');
+
+  ${
+    isGte12
+      ? `emit_query_array('codeRolePrivs', 'DBA_CODE_ROLE_PRIVS',
+    'SELECT ''{"owner":"'' || owner || ''","objectName":"'' || object_name || ''","grantedRole":"'' || granted_role || ''"}'' FROM dba_code_role_privs');`
+      : `DBMS_OUTPUT.PUT_LINE('  "codeRolePrivs": {"skipped": true, "reason": "ORACLE_11G"},');`
+  }
+
+  emit_query_array('procedures', 'DBA_PROCEDURES',
+    'SELECT ''{"owner":"'' || owner || ''","objectName":"'' || object_name || ''","objectType":"'' || object_type || ''","authid":"'' || NVL(authid,''DEFINER'') || ''"}'' FROM dba_procedures WHERE owner NOT IN (''SYS'',''SYSTEM'',''CTXSYS'',''MDSYS'',''XDB'')');
+
+  emit_query_array('dependencies', 'DBA_DEPENDENCIES',
+    'SELECT ''{"owner":"'' || owner || ''","name":"'' || name || ''","referencedOwner":"'' || referenced_owner || ''","referencedName":"'' || referenced_name || ''"}'' FROM dba_dependencies WHERE referenced_name IN (''UTL_FILE'',''UTL_HTTP'',''UTL_TCP'',''UTL_SMTP'',''DBMS_JAVA'',''DBMS_JAVA_TEST'',''DBMS_LOB'',''DBMS_RANDOM'')');
+
+  emit_query_array('schedulerJobs', 'DBA_SCHEDULER_JOBS',
+    'SELECT ''{"owner":"'' || owner || ''","jobName":"'' || job_name || ''","jobType":"'' || NVL(job_type,'''') || ''","enabled":"'' || enabled || ''"}'' FROM dba_scheduler_jobs WHERE job_type IN (''EXECUTABLE'',''EXTERNAL_SCRIPT'')');
+
+  ${
+    isGte18
+      ? `emit_query_array('credentials', 'DBA_CREDENTIALS',
+    'SELECT ''{"owner":"'' || owner || ''","credentialName":"'' || credential_name || ''","username":"'' || NVL(username,'''') || ''"}'' FROM dba_credentials');`
+      : `emit_query_array('credentials', 'DBA_SCHEDULER_CREDENTIALS',
+    'SELECT ''{"owner":"'' || owner || ''","credentialName":"'' || credential_name || ''","username":"'' || NVL(username,'''') || ''"}'' FROM dba_scheduler_credentials');`
+  }
+
+  ${
+    isGte12
+      ? `emit_query_array('hostAces', 'DBA_HOST_ACES',
+    'SELECT ''{"host":"'' || host || ''","principal":"'' || principal || ''","privilege":"'' || privilege || ''"}'' FROM dba_host_aces');`
+      : `emit_query_array('hostAces', 'DBA_NETWORK_ACLS',
+    'SELECT ''{"host":"'' || host || ''","acl":"'' || acl || ''"}'' FROM dba_network_acls');`
+  }
+
+  ${
+    topo.hasSysdba
+      ? `emit_query_array('pwfileUsers', 'V$PWFILE_USERS',
+    'SELECT ''{"username":"'' || username || ''","sysdba":"'' || sysdba || ''","sysoper":"'' || sysoper || ''"}'' FROM v$pwfile_users');`
+      : `DBMS_OUTPUT.PUT_LINE('  "pwfileUsers": {"skipped": true, "reason": "TOPO_GUARD_NO_SYSDBA"},');`
+  }
+
+  ${
+    ver.supportsPdbLockdown
+      ? `emit_query_array('lockdownProfiles', 'DBA_LOCKDOWN_PROFILES',
+    'SELECT ''{"profileName":"'' || profile_name || ''","ruleType":"'' || NVL(rule_type,'''') || ''","rule":"'' || NVL(rule,'''') || ''","status":"'' || NVL(status,'''') || ''"}'' FROM dba_lockdown_profiles');`
+      : `DBMS_OUTPUT.PUT_LINE('  "lockdownProfiles": {"skipped": true, "reason": "PRE_12C"},');`
+  }
+
+  emit_query_array('usedPrivs', 'DBA_USED_PRIVS',
+    'SELECT ''{"username":"'' || username || ''","sysPriv":"'' || NVL(sys_priv,'''') || ''","objPriv":"'' || NVL(obj_priv,'''') || ''","objectName":"'' || NVL(object_name,'''') || ''"}'' FROM dba_used_privs');
+
+  -- [3] TDE Grover Lineage & Cross-Topology Parity (Safe Views Only)
+  emit_query_array('encryptedTablespaces', 'DBA_TABLESPACES',
+    'SELECT ''{"tablespaceName":"'' || tablespace_name || ''","encrypted":"'' || encrypted || ''"}'' FROM dba_tablespaces ORDER BY tablespace_name');
+
+  emit_query_array('databaseKeyInfo', 'V$DATABASE_KEY_INFO',
+    ${keyInfoSelect});
+
+  emit_query_array('tdeTablespaceKeys', 'V$ENCRYPTED_TABLESPACES',
+    'SELECT ''{"tsNum":'' || ts# || '',"encryptionAlg":"'' || NVL(encryptionalg,'''') || ''","status":"'' || NVL(status,'''') || ''","masterKeyId":"'' || RAWTOHEX(masterkeyid) || ''"}'' FROM v$encrypted_tablespaces');
+
+  emit_query_array('encryptionKeys', 'V$ENCRYPTION_KEYS',
+    'SELECT ''{"keyId":"'' || key_id || ''","keystoreType":"'' || NVL(keystore_type,'''') || ''","keyUse":"'' || NVL(key_use,'''') || ''","conId":'' || con_id || ''}'' FROM v$encryption_keys');
+
+  emit_query_array('encryptedColumns', 'DBA_ENCRYPTED_COLUMNS',
+    'SELECT ''{"owner":"'' || owner || ''","tableName":"'' || table_name || ''","columnName":"'' || column_name || ''","encryptionAlg":"'' || NVL(encryption_alg,'''') || ''"}'' FROM dba_encrypted_columns');
+
+  emit_query_array('rmanConfiguration', 'V$RMAN_CONFIGURATION',
+    'SELECT ''{"name":"'' || REPLACE(name,''"'',''\\"'') || ''","value":"'' || REPLACE(NVL(value,''''),''"'',''\\"'') || ''"}'' FROM v$rman_configuration');
+
+  ${
+    allowWalletView
+      ? `emit_query_array('encryptionWalletOptIn', 'V$ENCRYPTION_WALLET',
+    'SELECT ''{"conId":'' || con_id || '',"wrlType":"'' || NVL(wrl_type,'''') || ''","walletType":"'' || NVL(wallet_type,'''') || ''","status":"'' || NVL(status,'''') || ''"}'' FROM v$encryption_wallet');`
+      : `DBMS_OUTPUT.PUT_LINE('  "encryptionWalletOptIn": {"skipped": true, "reason": "OMITTED_BY_DEFAULT_PREVENTS_AUTO_OPEN"},');`
+  }
+
+  -- [4] Data Guard, True Cache & BlastSim Sessions / DB Links
+  emit_query_array('databaseRole', 'V$DATABASE',
+    'SELECT ''{"databaseRole":"'' || database_role || ''","openMode":"'' || open_mode || ''"}'' FROM v$database');
+
+  emit_query_array('archiveDest', 'V$ARCHIVE_DEST',
+    'SELECT ''{"destId":'' || dest_id || '',"status":"'' || status || ''","destination":"'' || REPLACE(NVL(destination,''''),''"'',''\\"'') || ''"}'' FROM v$archive_dest WHERE status != ''INACTIVE''');
+
+  ${
+    isGte23
+      ? `emit_query_array('trueCache', 'V$TRUE_CACHE',
+    'SELECT ''{"myDgId":'' || my_dg_id || '',"remoteDgId":'' || remote_dg_id || '',"trueCacheName":"'' || NVL(true_cache_name,'''') || ''","primaryName":"'' || NVL(primary_name,'''') || ''","status":"'' || NVL(status,'''') || ''"}'' FROM v$true_cache');`
+      : `DBMS_OUTPUT.PUT_LINE('  "trueCache": {"skipped": true, "reason": "PRE_23AI"},');`
+  }
+
+  emit_query_array('sessions', 'V$SESSION_CONNECT_INFO',
+    'SELECT ''{"username":"'' || NVL(s.username,'''') || ''","machine":"'' || REPLACE(NVL(s.machine,''''),''"'',''\\"'') || ''","program":"'' || REPLACE(NVL(s.program,''''),''"'',''\\"'') || ''","clientDriver":"'' || REPLACE(NVL(c.client_driver,''''),''"'',''\\"'') || ''","clientVersion":"'' || NVL(c.client_version,'''') || ''","networkServiceBanner":"'' || REPLACE(NVL(c.network_service_banner,''''),''"'',''\\"'') || ''"}'' FROM v$session_connect_info c JOIN v$session s ON s.sid = c.sid AND s.serial# = c.serial# WHERE s.type = ''USER''');
+
+  emit_query_array('dbLinks', 'DBA_DB_LINKS',
+    'SELECT ''{"owner":"'' || owner || ''","dbLink":"'' || db_link || ''","host":"'' || REPLACE(NVL(host,''''),''"'',''\\"'') || ''"}'' FROM dba_db_links');
+
+  emit_query_array('featureUsage', 'DBA_FEATURE_USAGE_STATISTICS',
+    'SELECT ''{"name":"'' || REPLACE(name,''"'',''\\"'') || ''","currentlyUsed":"'' || currently_used || ''","detectedUsages":'' || detected_usages || ''}'' FROM dba_feature_usage_statistics WHERE currently_used = ''TRUE''');
+
+  -- [5] Oracle 23ai / 26ai AI Vector, GraphRAG, Iceberg, DeepSec, SQL Firewall & MLE
+  ${
+    isGte23
+      ? `emit_query_array('schemaPrivs', 'DBA_SCHEMA_PRIVS',
+    'SELECT ''{"grantee":"'' || grantee || ''","privilege":"'' || privilege || ''","schema":"'' || schema || ''"}'' FROM dba_schema_privs');
+  emit_query_array('domains', 'DBA_DOMAINS',
+    'SELECT ''{"owner":"'' || owner || ''","name":"'' || name || ''"}'' FROM dba_domains WHERE owner NOT IN (''SYS'',''SYSTEM'')');
+  emit_query_array('vectorColumns', 'DBA_TAB_COLUMNS',
+    'SELECT ''{"owner":"'' || owner || ''","tableName":"'' || table_name || ''","columnName":"'' || column_name || ''"}'' FROM dba_tab_columns WHERE data_type = ''VECTOR''');
+  emit_query_array('vectorIndexes', 'DBA_INDEXES',
+    'SELECT ''{"owner":"'' || owner || ''","indexName":"'' || index_name || ''","tableName":"'' || table_name || ''","indexType":"'' || index_type || ''"}'' FROM dba_indexes WHERE index_type = ''VECTOR''');
+  emit_query_array('onnxModels', 'DBA_MINING_MODELS',
+    'SELECT ''{"owner":"'' || owner || ''","modelName":"'' || model_name || ''","algorithm":"'' || algorithm || ''"}'' FROM dba_mining_models WHERE algorithm = ''ONNX''');
+  emit_query_array('vpdPolicies', 'DBA_POLICIES',
+    'SELECT ''{"objectOwner":"'' || object_owner || ''","objectName":"'' || object_name || ''","policyName":"'' || policy_name || ''","policyType":"'' || NVL(policy_type,'''') || ''","enable":"'' || enable || ''"}'' FROM dba_policies');
+  emit_query_array('propertyGraphs', 'DBA_PROPERTY_GRAPHS',
+    'SELECT ''{"owner":"'' || owner || ''","graphName":"'' || graph_name || ''"}'' FROM dba_property_graphs');
+  emit_query_array('externalTables', 'DBA_EXTERNAL_TABLES',
+    'SELECT ''{"owner":"'' || owner || ''","tableName":"'' || table_name || ''","typeName":"'' || NVL(type_name,'''') || ''"}'' FROM dba_external_tables');
+  emit_query_array('dataGrants', 'DBA_DATA_GRANTS',
+    'SELECT ''{"grantee":"'' || grantee || ''","grantType":"'' || NVL(grant_type,'''') || ''"}'' FROM dba_data_grants');
+  emit_query_array('sqlFirewallStatus', 'DBA_SQL_FIREWALL_STATUS',
+    'SELECT ''{"status":"'' || status || ''"}'' FROM dba_sql_firewall_status');
+  emit_query_array('sqlFirewallAllowLists', 'DBA_SQL_FIREWALL_ALLOW_LISTS',
+    'SELECT ''{"username":"'' || username || ''","status":"'' || status || ''","block":"'' || block || ''"}'' FROM dba_sql_firewall_allow_lists');
+  emit_query_array('mleModules', 'DBA_MLE_MODULES',
+    'SELECT ''{"owner":"'' || owner || ''","moduleName":"'' || module_name || ''","languageName":"'' || NVL(language_name,'''') || ''"}'' FROM dba_mle_modules');`
+      : `DBMS_OUTPUT.PUT_LINE('  "aiVectorAndMle": {"skipped": true, "reason": "PRE_23AI"},');`
+  }
+
+  -- [6] Autonomous AI Database-Exclusive Views (Gated STRICTLY to oci-autonomous to prevent ORA-00942!)
+  ${
+    isAdb && isGte23
+      ? `emit_query_array('adbVectorGraphChkpt', 'V$VECTOR_GRAPH_INDEX_CHKPT',
+    'SELECT ''{"status":"PRESENT"}'' FROM v$vector_graph_index_chkpt WHERE ROWNUM <= 50');
+  emit_query_array('adbCloudAiProfiles', 'DBA_CLOUD_AI_PROFILES',
+    'SELECT ''{"owner":"'' || owner || ''","profileName":"'' || profile_name || ''","status":"'' || status || ''"}'' FROM dba_cloud_ai_profiles');
+  emit_query_array('adbAiAgents', 'DBA_AI_AGENTS',
+    'SELECT ''{"owner":"'' || owner || ''","agentName":"'' || agent_name || ''"}'' FROM dba_ai_agents');`
+      : `DBMS_OUTPUT.PUT_LINE('  "adbExclusiveViews": {"skipped": true, "reason": "GATED_TO_OCI_AUTONOMOUS_ONLY"},');`
+  }
+
+  -- [7] ZDLRA Cyber Vault Views (Gated STRICTLY to zdlra-cyber-vault)
+  ${
+    isZdlra
+      ? `emit_query_array('zdlraProtectionPolicies', 'RA_PROTECTION_POLICY',
+    'SELECT ''{"policyName":"'' || policy_name || ''","recoveryWindowCompliance":"'' || NVL(TO_CHAR(recovery_window_compliance),'''') || ''","keepCompliance":"'' || NVL(keep_compliance,'''') || ''","guaranteedCopy":"'' || NVL(guaranteed_copy,'''') || ''","autotuneReservedSpace":"'' || NVL(autotune_reserved_space,'''') || ''"}'' FROM ra_protection_policy');`
+      : `DBMS_OUTPUT.PUT_LINE('  "zdlraCyberVault": {"skipped": true, "reason": "GATED_TO_ZDLRA_TOPOLOGY"},');`
+  }
+
+  -- [8] Unified / Traditional Audit Summary (Final JSON Property — No Trailing Comma)
+  ${
+    ver.supportsUnifiedAudit
+      ? `emit_query_array('unifiedAuditPolicies', 'AUDIT_UNIFIED_ENABLED_POLICIES',
+    'SELECT ''{"policyName":"'' || policy_name || ''","enabledOption":"'' || enabled_option || ''"}'' FROM audit_unified_enabled_policies', FALSE);`
+      : `emit_query_array('traditionalAuditOpts', 'DBA_STMT_AUDIT_OPTS',
+    'SELECT ''{"auditOption":"'' || audit_option || ''"}'' FROM dba_stmt_audit_opts', FALSE);`
+  }
+
+  DBMS_OUTPUT.PUT_LINE('}');
+END;
+/
 SPOOL OFF
 COMMIT;
 `;
@@ -1550,6 +2080,7 @@ COMMIT;
   return {
     version: ver.id,
     topology: topo.id,
+    allowWalletView,
     filename: 'syzygy_readonly_collector.sql',
     sql,
     checksums: computeChecksums(sql),

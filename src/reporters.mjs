@@ -1,10 +1,11 @@
 /**
- * @fileoverview Output reporters for @syzygy-pqc/oracle-hardening:
- *   - formatTextReport(result)        -> Clean DBA/DevSecOps terminal report
+ * @fileoverview Output reporters for @syzygy-pqc/oracle-hardening v3.0.0:
+ *   - formatTextReport(result)        -> Clean DBA/DevSecOps terminal report (179 rules / 16 CVEs / 14 frameworks)
  *   - formatMarkdownReport(result)    -> GitHub PR / CI Job Summary Markdown report
- *   - formatSarif210(result)          -> Valid SARIF 2.1.0 schema for GitHub Code Scanning
- *   - formatCycloneDx16Cbom(result)   -> Valid CycloneDX 1.6 DB-CBOM with cryptoProperties
+ *   - formatSarif210(result)          -> Valid SARIF 2.1.0 schema with codeFlows support for attack paths
+ *   - formatCycloneDx16Cbom(result)   -> Valid CycloneDX 1.6 DB-CBOM with cryptoProperties & 4-plane Mosca HNDL
  *
+ * Supports both classic auditDirectory/auditFiles results and canonical v3.0 URI envelopes.
  * Zero external dependencies — pure Node.js built-ins only.
  * Copyright 2026 Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity).
  * Licensed under the Apache License, Version 2.0.
@@ -18,6 +19,7 @@ import {
   ORACLE_CVE_REGISTRY,
 } from './matrix.mjs';
 import { AUDIT_RULES } from './rulesEngine.mjs';
+import { computeMoscaHndlScore } from './pqcReceipt.mjs';
 
 const REPO_URL = 'https://github.com/arrowv14342492abdoul-ship-it/syzygy-oracle-hardening';
 
@@ -40,51 +42,95 @@ function severityToSarif(severity) {
 }
 
 /**
- * Format an audit result as a crisp plain-text CLI report.
+ * Normalize either a classic audit result or a v3.0 subcommand envelope into uniform reporter fields.
+ */
+function normalizeReportResult(result = {}) {
+  const target = result.target || {};
+  const summary = result.summary || {};
+  const findings = Array.isArray(result.findings) ? result.findings : [];
+  const bySeverity = summary.bySeverity || {
+    CRITICAL: findings.filter((f) => f.severity === 'CRITICAL').length,
+    HIGH: findings.filter((f) => f.severity === 'HIGH').length,
+    MEDIUM: findings.filter((f) => f.severity === 'MEDIUM').length,
+    LOW: findings.filter((f) => f.severity === 'LOW').length,
+  };
+  const cvesFlagged = Array.isArray(summary.cvesFlagged) ? summary.cvesFlagged : [];
+  const frameworksImpacted = Array.isArray(summary.frameworksImpacted) ? summary.frameworksImpacted : [];
+  return {
+    target,
+    summary: {
+      totalRulesEvaluated: summary.totalRulesEvaluated ?? AUDIT_RULES.length,
+      passedCount: summary.passedCount ?? Math.max(0, AUDIT_RULES.length - findings.length),
+      findingsCount: summary.findingsCount ?? findings.length,
+      hardeningScore: summary.hardeningScore ?? summary.score ?? 100,
+      pqcReadinessScore: summary.pqcReadinessScore ?? summary.score ?? 100,
+      hndlRiskLevel: summary.hndlRiskLevel || 'LOW',
+      bySeverity,
+      cvesFlagged,
+      frameworksImpacted,
+    },
+    pqcHndlRadar: result.pqcHndlRadar || null,
+    findings,
+    artifacts: result.artifacts || {},
+    timestamp: result.timestamp || result.generatedAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * Format an audit or v3 subcommand result as a crisp plain-text CLI report.
  * @param {object} result
  * @returns {string}
  */
 export function formatTextReport(result) {
-  const { target, summary, pqcHndlRadar, findings } = result;
+  const { target, summary, pqcHndlRadar, findings } = normalizeReportResult(result);
+  const mosca = computeMoscaHndlScore(result);
   const lines = [
     `================================================================================`,
     `SYZYGY ORACLE HARDENING AUDIT REPORT (${PACKAGE_NAME} v${PACKAGE_VERSION})`,
     `================================================================================`,
-    `Target Version    : ${target.versionDisplayName || target.version}`,
-    `Target Topology   : ${target.topologyDisplayName || target.topology}`,
-    `PQC Mode          : ${target.pqcMode}`,
-    `Files Scanned     : ${target.filesScanned}`,
+    `Target Version    : ${target.versionDisplayName || target.version || 'auto'}`,
+    `Target Topology   : ${target.topologyDisplayName || target.topology || target.source || 'auto'}`,
+    `PQC Mode          : ${target.pqcMode || 'hybrid'}`,
+    `Files Scanned     : ${target.filesScanned ?? 1}`,
     `Rules Evaluated   : ${summary.totalRulesEvaluated} (Passed: ${summary.passedCount} | Findings: ${summary.findingsCount})`,
     `Hardening Score   : ${summary.hardeningScore}/100`,
     `PQC Readiness     : ${summary.pqcReadinessScore}/100 (HNDL Risk: ${summary.hndlRiskLevel})`,
-    `Severity Breakdown: CRITICAL=${summary.bySeverity.CRITICAL} HIGH=${summary.bySeverity.HIGH} MEDIUM=${summary.bySeverity.MEDIUM} LOW=${summary.bySeverity.LOW}`,
+    `Mosca HNDL Deficit: Delta=${mosca.overallDeficitYears ?? mosca.deficitYears ?? 0}y (Overall: ${mosca.overallRisk || 'LOW'} · Cutover: ${mosca.mandatoryCutoverDate || 'N/A'})`,
+    `Severity Breakdown: CRITICAL=${summary.bySeverity.CRITICAL || 0} HIGH=${summary.bySeverity.HIGH || 0} MEDIUM=${summary.bySeverity.MEDIUM || 0} LOW=${summary.bySeverity.LOW || 0}`,
     `CVEs Flagged      : ${summary.cvesFlagged.length > 0 ? summary.cvesFlagged.join(', ') : 'None'}`,
     `Frameworks        : ${summary.frameworksImpacted.length > 0 ? summary.frameworksImpacted.join(', ') : 'All Evaluated Controls Passing'}`,
     `--------------------------------------------------------------------------------`,
-    `PQC-HNDL-RADAR DIAGNOSTICS:`,
-    `  - Listener vs sqlnet.ora Parity Drift : ${pqcHndlRadar.listenerSqlnetParityDrift ? 'DETECTED [CRITICAL]' : 'OK'}`,
-    `  - TLS 1.2 Classical ECDHE Downgrade   : ${pqcHndlRadar.tls12DowngradeDetected ? 'DETECTED [CRITICAL]' : 'OK'}`,
-    `  - False NNE Diffie-Hellman Safety     : ${pqcHndlRadar.falseNneQuantumSafetyDetected ? 'DETECTED [HIGH]' : 'OK'}`,
-    `  - Deprecated SSL_*/WALLET_LOCATION    : ${pqcHndlRadar.deprecatedSslDirectivesDetected ? 'DETECTED [HIGH]' : 'OK'}`,
-    `  - Missing ML-KEM / Hybrid KEX Groups  : ${pqcHndlRadar.missingMlKemGroupsDetected ? 'DETECTED [CRITICAL]' : 'OK'}`,
-    `  - Legacy AES128/AES196 TDE            : ${pqcHndlRadar.legacyTdeDetected ? 'DETECTED [HIGH]' : 'OK'}`,
-    `  - Legacy 10G Password Verifiers       : ${pqcHndlRadar.legacy10gVerifiersDetected ? 'DETECTED [CRITICAL]' : 'OK'}`,
-    `--------------------------------------------------------------------------------`,
   ];
+
+  if (pqcHndlRadar) {
+    lines.push(
+      `PQC-HNDL-RADAR DIAGNOSTICS:`,
+      `  - Listener vs sqlnet.ora Parity Drift : ${pqcHndlRadar.listenerSqlnetParityDrift ? 'DETECTED [CRITICAL]' : 'OK'}`,
+      `  - TLS 1.2 Classical ECDHE Downgrade   : ${pqcHndlRadar.tls12DowngradeDetected ? 'DETECTED [CRITICAL]' : 'OK'}`,
+      `  - False NNE Diffie-Hellman Safety     : ${pqcHndlRadar.falseNneQuantumSafetyDetected ? 'DETECTED [HIGH]' : 'OK'}`,
+      `  - Deprecated SSL_*/WALLET_LOCATION    : ${pqcHndlRadar.deprecatedSslDirectivesDetected ? 'DETECTED [HIGH]' : 'OK'}`,
+      `  - Missing ML-KEM / Hybrid KEX Groups  : ${pqcHndlRadar.missingMlKemGroupsDetected ? 'DETECTED [CRITICAL]' : 'OK'}`,
+      `  - Legacy AES128/AES196/3DES TDE       : ${pqcHndlRadar.legacyTdeDetected ? 'DETECTED [HIGH]' : 'OK'}`,
+      `  - Legacy 10G Password Verifiers       : ${pqcHndlRadar.legacy10gVerifiersDetected ? 'DETECTED [CRITICAL]' : 'OK'}`,
+      `--------------------------------------------------------------------------------`
+    );
+  }
 
   if (findings.length === 0) {
     lines.push('PASS: Zero security findings detected across evaluated Oracle rules.');
   } else {
     lines.push(`FINDINGS (${findings.length}):`);
     for (const f of findings) {
+      const cves = Array.isArray(f.cves) ? f.cves : [];
+      const fws = Array.isArray(f.frameworks) ? f.frameworks : [];
       lines.push(
         ``,
-        `[${f.severity}] ${f.ruleId} (${f.category}) — ${f.title}`,
-        `  Location   : ${f.file}:${f.line}`,
-        `  Evidence   : ${f.evidence}`,
-        ...(f.cves.length > 0 ? [`  CVEs       : ${f.cves.join(', ')}`] : []),
-        `  Frameworks : ${f.frameworks.join(', ')}`,
-        `  Remediation: ${f.remediation}`
+        `[${f.severity}] ${f.ruleId} (${f.category || 'ORACLE'}) — ${f.title}`,
+        `  Location   : ${f.file || 'inline-config'}:${f.line || 1}`,
+        `  Evidence   : ${f.evidence || 'Policy violation detected'}`,
+        ...(cves.length > 0 ? [`  CVEs       : ${cves.join(', ')}`] : []),
+        ...(fws.length > 0 ? [`  Frameworks : ${fws.join(', ')}`] : []),
+        `  Remediation: ${f.remediation || 'Review rule remediation guidance.'}`
       );
     }
   }
@@ -99,18 +145,19 @@ export function formatTextReport(result) {
 }
 
 /**
- * Format an audit result as GitHub-Flavored Markdown (PR comments / Actions Step Summary).
+ * Format an audit or v3 result as GitHub-Flavored Markdown (PR comments / Actions Step Summary).
  * @param {object} result
  * @returns {string}
  */
 export function formatMarkdownReport(result) {
-  const { target, summary, pqcHndlRadar, findings } = result;
+  const { target, summary, pqcHndlRadar, findings } = normalizeReportResult(result);
+  const mosca = computeMoscaHndlScore(result);
   const lines = [
-    `# Syzygy Oracle Hardening & PQC Audit Report`,
+    `# Syzygy Oracle Hardening & PQC Audit Report (v${PACKAGE_VERSION})`,
     ``,
-    `> **Scanner:** \`${PACKAGE_NAME} v${PACKAGE_VERSION}\` (Zero-Dependency Apache-2.0)  `,
-    `> **Target:** \`${target.version}\` on \`${target.topology}\` (PQC Mode: \`${target.pqcMode}\`)  `,
-    `> **Files Scanned:** ${target.filesScanned} | **Rules Evaluated:** ${summary.totalRulesEvaluated}`,
+    `> **Scanner:** \`${PACKAGE_NAME} v${PACKAGE_VERSION}\` (Zero-Dependency Apache-2.0 · 179 Rules · 20 Topologies · 16 CVEs · 14 Frameworks)  `,
+    `> **Target:** \`${target.version || 'auto'}\` on \`${target.topology || target.source || 'auto'}\` (PQC Mode: \`${target.pqcMode || 'hybrid'}\`)  `,
+    `> **Files Scanned:** ${target.filesScanned ?? 1} | **Rules Evaluated:** ${summary.totalRulesEvaluated}`,
     ``,
     `## Executive Scorecard`,
     ``,
@@ -118,23 +165,28 @@ export function formatMarkdownReport(result) {
     `| :--- | :--- |`,
     `| **Hardening Score** | **${summary.hardeningScore} / 100** |`,
     `| **PQC Readiness Score** | **${summary.pqcReadinessScore} / 100** |`,
-    `| **HNDL Quantum Risk** | \`${summary.hndlRiskLevel}\` |`,
-    `| **Findings** | CRITICAL: **${summary.bySeverity.CRITICAL}** · HIGH: **${summary.bySeverity.HIGH}** · MEDIUM: **${summary.bySeverity.MEDIUM}** · LOW: **${summary.bySeverity.LOW}** |`,
+    `| **HNDL Quantum Risk** | \`${summary.hndlRiskLevel}\` (Mosca Overall: \`${mosca.overallRisk || 'LOW'}\`, Deficit: \`${mosca.overallDeficitYears ?? mosca.deficitYears ?? 0}y\`) |`,
+    `| **Findings** | CRITICAL: **${summary.bySeverity.CRITICAL || 0}** · HIGH: **${summary.bySeverity.HIGH || 0}** · MEDIUM: **${summary.bySeverity.MEDIUM || 0}** · LOW: **${summary.bySeverity.LOW || 0}** |`,
     `| **CVEs Flagged** | ${summary.cvesFlagged.length > 0 ? summary.cvesFlagged.map((c) => `\`${c}\``).join(', ') : 'None'} |`,
     ``,
-    `## PQC-HNDL-RADAR Diagnostics`,
-    ``,
-    `| Check | Status |`,
-    `| :--- | :--- |`,
-    `| Listener vs \`sqlnet.ora\` Parity Drift | ${pqcHndlRadar.listenerSqlnetParityDrift ? 'FAIL (CRITICAL)' : 'PASS'} |`,
-    `| TLS 1.2 Classical ECDHE Downgrade | ${pqcHndlRadar.tls12DowngradeDetected ? 'FAIL (CRITICAL)' : 'PASS'} |`,
-    `| False NNE Diffie-Hellman Quantum Safety | ${pqcHndlRadar.falseNneQuantumSafetyDetected ? 'FAIL (HIGH)' : 'PASS'} |`,
-    `| Deprecated \`SSL_*\` / \`WALLET_LOCATION\` | ${pqcHndlRadar.deprecatedSslDirectivesDetected ? 'FAIL (HIGH)' : 'PASS'} |`,
-    `| Missing \`TLS_KEY_EXCHANGE_GROUPS=hybrid\\|ml-kem\` | ${pqcHndlRadar.missingMlKemGroupsDetected ? 'FAIL (CRITICAL)' : 'PASS'} |`,
-    `| Legacy \`AES128\` / \`AES196\` TDE | ${pqcHndlRadar.legacyTdeDetected ? 'FAIL (HIGH)' : 'PASS'} |`,
-    `| Legacy \`10G\` Password Verifiers | ${pqcHndlRadar.legacy10gVerifiersDetected ? 'FAIL (CRITICAL)' : 'PASS'} |`,
-    ``,
   ];
+
+  if (pqcHndlRadar) {
+    lines.push(
+      `## PQC-HNDL-RADAR Diagnostics`,
+      ``,
+      `| Check | Status |`,
+      `| :--- | :--- |`,
+      `| Listener vs \`sqlnet.ora\` Parity Drift | ${pqcHndlRadar.listenerSqlnetParityDrift ? 'FAIL (CRITICAL)' : 'PASS'} |`,
+      `| TLS 1.2 Classical ECDHE Downgrade | ${pqcHndlRadar.tls12DowngradeDetected ? 'FAIL (CRITICAL)' : 'PASS'} |`,
+      `| False NNE Diffie-Hellman Quantum Safety | ${pqcHndlRadar.falseNneQuantumSafetyDetected ? 'FAIL (HIGH)' : 'PASS'} |`,
+      `| Deprecated \`SSL_*\` / DB-Server \`WALLET_LOCATION\` | ${pqcHndlRadar.deprecatedSslDirectivesDetected ? 'FAIL (HIGH)' : 'PASS'} |`,
+      `| Missing \`TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem)\` | ${pqcHndlRadar.missingMlKemGroupsDetected ? 'FAIL (CRITICAL)' : 'PASS'} |`,
+      `| Legacy \`AES128\` / \`AES196\` / \`3DES\` TDE | ${pqcHndlRadar.legacyTdeDetected ? 'FAIL (HIGH)' : 'PASS'} |`,
+      `| Legacy \`10G\` Password Verifiers | ${pqcHndlRadar.legacy10gVerifiersDetected ? 'FAIL (CRITICAL)' : 'PASS'} |`,
+      ``
+    );
+  }
 
   if (findings.length === 0) {
     lines.push(`## Findings`, ``, `All ${summary.totalRulesEvaluated} evaluated controls passed with zero findings.`);
@@ -146,10 +198,10 @@ export function formatMarkdownReport(result) {
       `| :--- | :--- | :--- | :--- | :--- |`
     );
     for (const f of findings) {
-      const safeTitle = f.title.replace(/\|/g, '\\|');
-      const safeRem = f.remediation.replace(/\|/g, '\\|');
+      const safeTitle = String(f.title || f.ruleId).replace(/\|/g, '\\|');
+      const safeRem = String(f.remediation || '').replace(/\|/g, '\\|');
       lines.push(
-        `| **${f.severity}** | \`${f.ruleId}\` | \`${f.category}\` | \`${f.file}:${f.line}\` | **${safeTitle}**<br/>${safeRem} |`
+        `| **${f.severity}** | \`${f.ruleId}\` | \`${f.category || 'ORACLE'}\` | \`${f.file || 'inline-config'}:${f.line || 1}\` | **${safeTitle}**<br/>${safeRem} |`
       );
     }
   }
@@ -163,11 +215,13 @@ export function formatMarkdownReport(result) {
 }
 
 /**
- * Format an audit result as a valid SARIF 2.1.0 document for GitHub Code Scanning.
+ * Format an audit or attack-path result as a valid SARIF 2.1.0 document for GitHub Code Scanning,
+ * including SARIF 2.1.0 codeFlows when attack-path hops are present.
  * @param {object} result
  * @returns {object}
  */
 export function formatSarif210(result) {
+  const { findings, artifacts, timestamp } = normalizeReportResult(result);
   const ruleIndexMap = new Map();
   const sarifRules = AUDIT_RULES.map((rule, idx) => {
     ruleIndexMap.set(rule.id, idx);
@@ -184,26 +238,38 @@ export function formatSarif210(result) {
       helpUri: `${REPO_URL}#rule-catalog`,
       help: {
         text: `Remediation: ${rule.remediation}`,
-        markdown: `**Category:** \`${rule.category}\`  \n**Severity:** \`${rule.severity}\`  \n**Frameworks:** ${rule.frameworks.join(', ')}  \n\n### Remediation\n${rule.remediation}`,
+        markdown: `**Category:** \`${rule.category}\`  \n**Severity:** \`${rule.severity}\`  \n**Frameworks:** ${(rule.frameworks || []).join(', ')}  \n\n### Remediation\n${rule.remediation}`,
       },
       defaultConfiguration: {
         level,
       },
       properties: {
-        tags: ['security', 'oracle', rule.category.toLowerCase(), ...rule.frameworks, ...rule.cves],
+        tags: ['security', 'oracle', String(rule.category).toLowerCase(), ...(rule.frameworks || []), ...(rule.cves || [])],
         precision: 'high',
         'security-severity': score,
       },
     };
   });
 
-  const sarifResults = (result.findings || []).map((f) => {
+  // Extract optional attack-path codeFlows emitted by pathfinderGraph.mjs
+  const pathCodeFlows = Array.isArray(artifacts?.shortestPaths)
+    ? artifacts.shortestPaths.map((p) => p.sarifCodeFlow).filter(Boolean)
+    : [];
+
+  const sarifResults = findings.map((f) => {
     const { level } = severityToSarif(f.severity);
     const fingerprint = crypto
       .createHash('sha256')
       .update(`${f.ruleId}:${f.file}:${f.line}:${f.evidence}`)
       .digest('hex')
       .slice(0, 32);
+
+    const codeFlows = [];
+    if (f.sarifCodeFlow) {
+      codeFlows.push(f.sarifCodeFlow);
+    } else if (String(f.ruleId || '').startsWith('PATH-') && pathCodeFlows.length > 0) {
+      codeFlows.push(...pathCodeFlows);
+    }
 
     return {
       ruleId: f.ruleId,
@@ -224,15 +290,16 @@ export function formatSarif210(result) {
           },
         },
       ],
+      ...(codeFlows.length > 0 ? { codeFlows } : {}),
       partialFingerprints: {
         primaryLocationLineHash: fingerprint,
       },
       properties: {
         category: f.category,
         severity: f.severity,
-        cves: f.cves,
-        frameworks: f.frameworks,
-        pqcImpact: f.pqcImpact,
+        cves: f.cves || [],
+        frameworks: f.frameworks || [],
+        pqcImpact: f.pqcImpact || 'NONE',
       },
     };
   });
@@ -254,7 +321,7 @@ export function formatSarif210(result) {
         invocations: [
           {
             executionSuccessful: true,
-            endTimeUtc: result.timestamp || new Date().toISOString(),
+            endTimeUtc: timestamp,
           },
         ],
         results: sarifResults,
@@ -265,12 +332,15 @@ export function formatSarif210(result) {
 
 /**
  * Format an audit result as a valid CycloneDX 1.6 Cryptographic Bill of Materials (DB-CBOM)
- * with complete cryptoProperties for every discovered Oracle algorithm, protocol, and key asset.
+ * with complete cryptoProperties and embedded 4-plane Mosca HNDL calculus from pqcReceipt.mjs.
  * @param {object} result
+ * @param {{ shelfLifeYears?: number, crqcHorizonYear?: number }} [options]
  * @returns {object}
  */
-export function formatCycloneDx16Cbom(result) {
-  const detected = result.pqcHndlRadar?.detectedAlgorithms || [];
+export function formatCycloneDx16Cbom(result, options = {}) {
+  const { target, summary, pqcHndlRadar, timestamp } = normalizeReportResult(result);
+  const detected = pqcHndlRadar?.detectedAlgorithms || [];
+  const mosca = computeMoscaHndlScore(result, options);
   let quantumVulnerableCount = 0;
   let pqcReadyCount = 0;
 
@@ -328,18 +398,18 @@ export function formatCycloneDx16Cbom(result) {
       },
       properties: [
         { name: 'syzygy:quantumSafe', value: String(Boolean(asset.quantumSafe)) },
-        { name: 'syzygy:oracleVersion', value: String(result.target?.version || '19c') },
-        { name: 'syzygy:topology', value: String(result.target?.topology || 'onprem-linux') },
+        { name: 'syzygy:oracleVersion', value: String(target.version || '19c') },
+        { name: 'syzygy:topology', value: String(target.topology || 'onprem-linux') },
       ],
     };
   });
 
-  const vulnerabilities = (result.summary?.cvesFlagged || []).map((cveId) => {
+  const vulnerabilities = (summary.cvesFlagged || []).map((cveId) => {
     const info = ORACLE_CVE_REGISTRY[cveId];
     return {
       id: cveId,
       source: {
-        name: 'Oracle CPU / NVD',
+        name: 'Oracle CPU / CSPU / NVD',
         url: `https://nvd.nist.gov/vuln/detail/${cveId}`,
       },
       ratings: [
@@ -350,9 +420,17 @@ export function formatCycloneDx16Cbom(result) {
         },
       ],
       description: info?.summary || `Oracle security vulnerability ${cveId}`,
-      recommendation: info?.remediation || 'Apply latest Oracle Release Update and hardening controls.',
+      recommendation: info?.remediation || 'Apply latest Oracle Release Update, Dec 2026 CSPU, and hardening controls.',
     };
   });
+
+  const moscaProperties = [
+    { name: 'syzygy:mosca:overallRisk', value: String(mosca.overallRisk || 'LOW') },
+    { name: 'syzygy:mosca:deficitYears', value: String(mosca.overallDeficitYears ?? mosca.deficitYears ?? 0) },
+    { name: 'syzygy:mosca:firstBreakYear', value: String(mosca.firstBreakYear || 'N/A') },
+    { name: 'syzygy:mosca:mandatoryCutoverDate', value: String(mosca.mandatoryCutoverDate || 'N/A') },
+    { name: 'syzygy:mosca:planesEvaluated', value: 'wire,pkiAuth,tdeLive,backupArchive' },
+  ];
 
   return {
     $schema: 'http://cyclonedx.org/schema/bom-1.6.schema.json',
@@ -361,7 +439,7 @@ export function formatCycloneDx16Cbom(result) {
     serialNumber: `urn:uuid:${crypto.randomUUID()}`,
     version: 1,
     metadata: {
-      timestamp: result.timestamp || new Date().toISOString(),
+      timestamp,
       tools: {
         components: [
           {
@@ -376,27 +454,30 @@ export function formatCycloneDx16Cbom(result) {
       },
       component: {
         type: 'data',
-        'bom-ref': `oracle-db-${result.target?.version || '19c'}-${result.target?.topology || 'onprem-linux'}`,
-        name: `oracle-database-${result.target?.version || '19c'}`,
-        version: String(result.target?.version || '19c'),
+        'bom-ref': `oracle-db-${target.version || '19c'}-${target.topology || 'onprem-linux'}`,
+        name: `oracle-database-${target.version || '19c'}`,
+        version: String(target.version || '19c'),
         properties: [
-          { name: 'syzygy:deploymentTopology', value: String(result.target?.topology || 'onprem-linux') },
-          { name: 'syzygy:pqcMode', value: String(result.target?.pqcMode || 'hybrid') },
-          { name: 'syzygy:filesScanned', value: String(result.target?.filesScanned ?? 0) },
+          { name: 'syzygy:deploymentTopology', value: String(target.topology || 'onprem-linux') },
+          { name: 'syzygy:pqcMode', value: String(target.pqcMode || 'hybrid') },
+          { name: 'syzygy:filesScanned', value: String(target.filesScanned ?? 0) },
+          { name: 'syzygy:ruleCount', value: String(AUDIT_RULES.length) },
+          ...moscaProperties,
         ],
       },
     },
     components,
     ...(vulnerabilities.length > 0 ? { vulnerabilities } : {}),
     syzygyAuditSummary: {
-      targetVersion: result.target?.version,
-      targetTopology: result.target?.topology,
-      hardeningScore: result.summary?.hardeningScore ?? 100,
-      quantumReadinessScore: result.summary?.pqcReadinessScore ?? 100,
-      hndlRiskLevel: result.summary?.hndlRiskLevel || 'LOW',
+      targetVersion: target.version,
+      targetTopology: target.topology,
+      hardeningScore: summary.hardeningScore ?? 100,
+      quantumReadinessScore: summary.pqcReadinessScore ?? 100,
+      hndlRiskLevel: summary.hndlRiskLevel || 'LOW',
+      moscaHndl: mosca,
       quantumVulnerableCount,
       pqcReadyCount,
-      findingsCount: result.summary?.findingsCount ?? 0,
+      findingsCount: summary.findingsCount ?? 0,
     },
   };
 }

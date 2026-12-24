@@ -1,5 +1,5 @@
-name: 'Syzygy Oracle Hardening & PQC Audit'
-description: 'Zero-dependency Post-Quantum & Multi-Cloud Oracle Database (11g–26ai) security auditor, PQC-HNDL-RADAR detector, SARIF 2.1.0 Code Scanning, and CycloneDX 1.6 DB-CBOM generator.'
+name: 'Syzygy Oracle Hardening & PQC Audit (v3.0)'
+description: 'Zero-dependency Post-Quantum, Multi-Cloud & AI Oracle Database (11g–26ai) security auditor across 20 topologies, 179 rules, 16 CVEs (incl. Dec 2026 CSPU), 14 compliance frameworks, SARIF 2.1.0 Code Scanning, and CycloneDX 1.6 DB-CBOM with 4-plane Mosca HNDL.'
 author: 'Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)'
 branding:
   icon: 'shield'
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: 'auto'
   topology:
-    description: 'Target deployment topology (onprem-linux, aws-rds-oracle, oci-autonomous, exadata-exascale, kubernetes-oraoperator, etc., or auto)'
+    description: 'Target deployment topology across 20 production topologies (onprem-linux, aws-rds-oracle, oci-autonomous, exadata-exascale, globally-distributed-raft, true-cache, goldengate-xstream, exadb-cc-opctl, zdlra-cyber-vault, cman-dmz-proxy, iceberg-vector-lakehouse, oci-basedb-ocvs-ec2, etc., or auto)'
     required: false
     default: 'auto'
   pqc-mode:
@@ -27,7 +27,7 @@ inputs:
     required: false
     default: 'syzygy-oracle-hardening.sarif'
   cbom-output:
-    description: 'Output file path for CycloneDX 1.6 DB-CBOM JSON'
+    description: 'Output file path for CycloneDX 1.6 DB-CBOM JSON (with 4-plane Mosca HNDL)'
     required: false
     default: 'syzygy-oracle-cbom-1.6.json'
   fail-on:
@@ -61,7 +61,7 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Run Syzygy Oracle Hardening Audit & CycloneDX 1.6 DB-CBOM
+    - name: Run Syzygy Oracle Hardening v3.0 Audit (179 Rules) & CycloneDX 1.6 DB-CBOM
       id: oracle_audit
       shell: bash
       env:
@@ -109,6 +109,6 @@ runs:
         ' "$INPUT_SARIF" "$INPUT_CBOM"
 
         if [ "$AUDIT_EXIT" -ne 0 ]; then
-          echo "Syzygy Oracle Hardening exceeded --fail-on=$INPUT_FAIL_ON threshold (exit $AUDIT_EXIT)."
+          echo "Syzygy Oracle Hardening v3.0 exceeded --fail-on=$INPUT_FAIL_ON threshold (exit $AUDIT_EXIT)."
           exit "$AUDIT_EXIT"
         fi

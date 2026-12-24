@@ -1,7 +1,7 @@
 /**
- * @fileoverview Deterministic 69-rule Oracle Database security & Post-Quantum audit engine.
- * Covers 8 domains: PQC-HNDL-RADAR, NETWORK-TNS, AUTH-PRIVILEGES, AUDITING-WORM,
- * AI-VECTOR-SHIELD & ORDS, CLOUD-MULTICLOUD, ENGINEERED-K8S, and EMERGENCY-PAC.
+ * @fileoverview Deterministic 179-rule Oracle Database security & Post-Quantum audit engine (v3.0.0).
+ * Covers 12 domains across all 7 versions (11g–26ai) and 20 deployment topologies:
+ *   8 v2.0 domains + WIRE-TRUST-PROBER, ATTACK-PATH-CBAC, AI-AGENT-SANDBOX, PARITY-SOVEREIGN-RESILIENCE.
  *
  * RULE 1 NON-DESTRUCTIVE SAFETY: Zero destructive DDL/DML (no DROP TABLE, TRUNCATE, or broad DELETE).
  * Zero external dependencies — pure Node.js built-ins only.
@@ -24,6 +24,11 @@ import {
   getDeploymentTopology,
   compareRuVersion,
 } from './matrix.mjs';
+import { WIRE_RULES } from './wireProber.mjs';
+import { AIRBAG_TRUST_RULES } from './airbagTrust.mjs';
+import { PATHFINDER_RULES } from './pathfinderGraph.mjs';
+import { AI_AGENT_SHIELD_RULES } from './aiAgentShield.mjs';
+import { PARITY_FENCE_RULES } from './parityFence.mjs';
 
 const SCANNABLE_EXTENSIONS = new Set([
   '.ora',
@@ -41,6 +46,7 @@ const SCANNABLE_EXTENSIONS = new Set([
   '.ps1',
   '.rman',
   '.dgmgrl',
+  '.prm',
   '.ini',
   '.txt',
   '.env',
@@ -247,10 +253,38 @@ function buildContext(fileMap, options = {}) {
         base.includes('kernel') ||
         base.includes('host') ||
         /\b(PermitRootLogin|branch-protection|BLRAA|FPAC|pac-ret|openssl|FPP|rhpctl)\b/i.test(clean),
+      isCman:
+        base.includes('cman') ||
+        /\b(CMAN_|RULE_LIST|IP_RATE_INTERVAL|REGISTRATION_INVITED_NODES)\b/i.test(clean),
+      isRaftSharding:
+        base.includes('gds') ||
+        base.includes('gsm') ||
+        /\b(gdsctl|raft_replication|shardspace|shard_director|gsm\.ora)\b/i.test(clean),
+      isTrueCache:
+        base.includes('true_cache') ||
+        base.includes('truecache') ||
+        /\b(V\$TRUE_CACHE|TRUE_CACHE_CONFIG|DATABASE_ROLE\s*=\s*'TRUE CACHE')\b/i.test(clean),
+      isGoldenGate:
+        base.endsWith('.prm') ||
+        base.includes('goldengate') ||
+        base.includes('ogg') ||
+        /\b(ENCRYPTTRAIL|NOENCRYPTTRAIL|services\/v2\/(?:deployments|extracts|distpaths)|DBMS_XSTREAM_AUTH)\b/i.test(clean),
+      isExaDbCcOpCtl:
+        base.includes('opctl') ||
+        base.includes('exadb-cc') ||
+        /\b(oci_operator_access_control_operator_control|Exadata\s+Cloud@Customer|exadb-cc-opctl)\b/i.test(clean),
+      isZdlra:
+        base.includes('zdlra') ||
+        /\b(RA_PROTECTION_POLICY|DBMS_RA|RECOVERY_WINDOW_COMPLIANCE|KEEP_COMPLIANCE|zdlra-cyber-vault)\b/i.test(clean),
+      isIcebergLakehouse:
+        base.includes('iceberg') ||
+        /\b(DBMS_DCAT|"protocol_type"\s*:\s*"iceberg"|iceberg-vector-lakehouse)\b/i.test(clean),
+      isBaseDbOcvsEc2:
+        /\b(oci_database_db_system|oci_ocvp_sddc|custom-oracle-(?:ee|se2)|aws_licensemanager_license_configuration|oci-basedb-ocvs-ec2)\b/i.test(clean),
       isAiSql:
-        /\b(DBMS_SQL_FIREWALL|DBMS_CLOUD_AI|DBMS_VECTOR|LOAD_ONNX_MODEL|VECTOR_MEMORY_SIZE|\bVECTOR\s*\(|DBMS_RLS|DBMS_NETWORK_ACL_ADMIN)\b/i.test(
+        /\b(DBMS_SQL_FIREWALL|DBMS_CLOUD_AI|DBMS_VECTOR|LOAD_ONNX_MODEL|VECTOR_MEMORY_SIZE|\bVECTOR\s*\(|DBMS_RLS|DBMS_NETWORK_ACL_ADMIN|DBA_DATA_GRANTS|DBA_MLE_MODULES)\b/i.test(
           clean
-        ) || Boolean(json?.aiVector || json?.sqlFirewall),
+        ) || Boolean(json?.aiVector || json?.sqlFirewall || json?.deepSecAndAgents),
     };
   });
 
@@ -286,7 +320,16 @@ function buildContext(fileMap, options = {}) {
 
   let detectedTopology = options.topology && options.topology !== 'auto' ? options.topology : null;
   if (!detectedTopology) {
-    if (entries.some((e) => e.isDbAtAzure)) detectedTopology = 'oracle-db-at-azure';
+    if (entries.some((e) => e.isExaDbCcOpCtl)) detectedTopology = 'exadb-cc-opctl';
+    else if (entries.some((e) => e.isZdlra)) detectedTopology = 'zdlra-cyber-vault';
+    else if (entries.some((e) => e.isGoldenGate)) detectedTopology = 'goldengate-xstream';
+    else if (entries.some((e) => e.isRaftSharding)) detectedTopology = 'globally-distributed-raft';
+    else if (entries.some((e) => e.isTrueCache)) detectedTopology = 'true-cache';
+    else if (entries.some((e) => e.isCman) && !entries.some((e) => e.isSqlnet || e.isListener))
+      detectedTopology = 'cman-dmz-proxy';
+    else if (entries.some((e) => e.isIcebergLakehouse)) detectedTopology = 'iceberg-vector-lakehouse';
+    else if (entries.some((e) => e.isBaseDbOcvsEc2)) detectedTopology = 'oci-basedb-ocvs-ec2';
+    else if (entries.some((e) => e.isDbAtAzure)) detectedTopology = 'oracle-db-at-azure';
     else if (entries.some((e) => e.isDbAtGcp)) detectedTopology = 'oracle-db-at-gcp';
     else if (entries.some((e) => e.isDbAtAws)) detectedTopology = 'oracle-db-at-aws';
     else if (entries.some((e) => e.isRds)) detectedTopology = 'aws-rds-oracle';
@@ -601,12 +644,12 @@ export const AUDIT_RULES = Object.freeze([
     title: 'Listener vs Client sqlnet.ora PQC Parity Drift',
     category: 'PQC-HNDL-RADAR',
     severity: 'CRITICAL',
-    frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2', 'CIS-ORACLE-19C-2.0.0'],
+    frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2', 'CIS-ORACLE-19C-2.0.0', 'CIS-ORACLE-26AI-1.0.0'],
     pqcImpact: 'SILENT_CLASSICAL_FALLBACK',
     description:
       'listener.ora and sqlnet.ora disagree on TLS_VERSION or TLS_KEY_EXCHANGE_GROUPS, causing Oracle Net to silently negotiate quantum-vulnerable classical ECDHE.',
     remediation:
-      'Synchronize TLS_VERSION=1.3 and identical TLS_KEY_EXCHANGE_GROUPS=(X25519MLKEM768:SecP384r1MLKEM1024) in both listener.ora and sqlnet.ora, then reload listener.',
+      'Synchronize TLS_VERSION=1.3 and identical Oracle category tokens TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem) (or (ml-kem)) in both listener.ora and sqlnet.ora, then reload listener.',
     evaluate(ctx) {
       if (ctx.sqlnetEntries.length === 0 || ctx.listenerEntries.length === 0) return null;
       const vSql = (ctx.sqlnetTlsVersion || '').replace(/[\s()]/g, '').toLowerCase();
@@ -638,7 +681,7 @@ export const AUDIT_RULES = Object.freeze([
     description:
       'Configuration allows TLS 1.2 or earlier, permitting silent downgrade to Shor-vulnerable classical ECDHE/RSA key exchange vulnerable to Harvest-Now-Decrypt-Later (HNDL) collection.',
     remediation:
-      'Pin TLS_VERSION=1.3 exclusively in both sqlnet.ora and listener.ora (requires Oracle RU >= 19.32 or 26ai) and remove 1.2 fallback values.',
+      'Pin TLS_VERSION=1.3 exclusively in both sqlnet.ora and listener.ora (requires Oracle RU >= 19.33+Dec2026CSPU or 23.26.4+Dec2026CSPU) and remove 1.2 fallback values.',
     evaluate(ctx) {
       return findFirstMatch(
         ctx.entries,
@@ -657,7 +700,7 @@ export const AUDIT_RULES = Object.freeze([
     description:
       'Oracle Native Network Encryption (SQLNET.ENCRYPTION_SERVER / NATIVE_NETWORK_ENCRYPTION) is active without TLS 1.3 ML-KEM hybrid protection. NNE uses classical Diffie-Hellman key exchange, which is broken by Shor’s algorithm.',
     remediation:
-      'Migrate transport encryption to TCPS TLS 1.3 with TLS_KEY_EXCHANGE_GROUPS=hybrid|ml-kem (or terminate ML-KEM-1024 TLS at a PQC proxy/mesh when on managed RDS).',
+      'Migrate transport encryption to TCPS TLS 1.3 with TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem) (or terminate ML-KEM-1024 TLS at a CMAN 26ai / PQC proxy when on managed RDS).',
     evaluate(ctx) {
       if (ctx.hasPqcKexAnywhere) return null;
       return findFirstMatch(
@@ -669,35 +712,42 @@ export const AUDIT_RULES = Object.freeze([
 
   defineRule({
     id: 'ORCL-PQC-004',
-    title: 'Deprecated SSL_* or WALLET_LOCATION Directives in 19.32+/26ai',
+    title: 'Deprecated SSL_* or DB-Server WALLET_LOCATION Directives in 19.33+/26ai',
     category: 'PQC-HNDL-RADAR',
     severity: 'HIGH',
-    frameworks: ['NSA-CNSA-2.0', 'CIS-ORACLE-19C-2.0.0', 'DISA-STIG-ORACLE'],
+    frameworks: ['NSA-CNSA-2.0', 'CIS-ORACLE-19C-2.0.0', 'CIS-ORACLE-26AI-1.0.0', 'DISA-STIG-ORACLE'],
     pqcImpact: 'PQC_DIRECTIVE_INCOMPATIBLE',
     description:
-      'Legacy SSL_VERSION, SSL_CIPHER_SUITES, SSL_CLIENT_AUTHENTICATION, or WALLET_LOCATION directives are deprecated in Oracle 19.32+/23ai/26ai and prevent modern TLS 1.3 ML-KEM negotiation.',
+      'Legacy SSL_VERSION, SSL_CIPHER_SUITES, SSL_CLIENT_AUTHENTICATION, or DB-server WALLET_LOCATION directives are deprecated in Oracle 19.33+/23ai/26ai (note: a single WALLET_LOCATION remains valid on CMAN 26ai Traffic Director).',
     remediation:
-      'Replace WALLET_LOCATION with database-managed WALLET_ROOT and replace SSL_* directives with TLS_VERSION, TLS_CIPHER_SUITES, TLS_KEY_EXCHANGE_GROUPS, and TLS_CLIENT_AUTHENTICATION.',
+      'Replace DB-server WALLET_LOCATION with database-managed WALLET_ROOT and replace SSL_* directives with TLS_VERSION, TLS_CIPHER_SUITES, TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem), and TLS_CLIENT_AUTHENTICATION.',
     evaluate(ctx) {
       if (!ctx.versionSpec.supportsWalletRoot) return null;
+      const sslHit = findFirstMatch(
+        ctx.entries,
+        /\b(?:SSL_VERSION|SSL_CIPHER_SUITES|SSL_CLIENT_AUTHENTICATION|SSL_SERVER_DN_MATCH)\s*=/i
+      );
+      if (sslHit) return sslHit;
+      // Exempt cman.ora from WALLET_LOCATION deprecation (valid single entry on CMAN 26ai)
       return findFirstMatch(
         ctx.entries,
-        /\b(?:SSL_VERSION|SSL_CIPHER_SUITES|SSL_CLIENT_AUTHENTICATION|SSL_SERVER_DN_MATCH|WALLET_LOCATION)\s*=/i
+        /\bWALLET_LOCATION\s*=/i,
+        (e) => !e.isCman && !e.base.includes('cman')
       );
     },
   }),
 
   defineRule({
     id: 'ORCL-PQC-005',
-    title: 'Missing TLS_KEY_EXCHANGE_GROUPS=hybrid|ml-kem (FIPS 203)',
+    title: 'Missing or Non-Canonical TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem) (FIPS 203)',
     category: 'PQC-HNDL-RADAR',
     severity: 'CRITICAL',
-    frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2', 'GDPR-ART-32'],
+    frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2', 'GDPR-ART-32', 'CIS-ORACLE-26AI-1.0.0'],
     pqcImpact: 'HNDL_NO_ML_KEM',
     description:
-      'Oracle Net TLS configuration omits FIPS 203 post-quantum hybrid/ML-KEM key exchange groups (X25519MLKEM768 / SecP384r1MLKEM1024 / ml-kem / hybrid).',
+      'Oracle Net TLS configuration omits official Oracle 19.33+/26ai category tokens TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem) or (ml-kem), retains classical ec/weak tokens, or uses invalid OpenSSL curve names.',
     remediation:
-      'Set TLS_KEY_EXCHANGE_GROUPS=(X25519MLKEM768:SecP384r1MLKEM1024) (or hybrid / ml-kem) in both sqlnet.ora and listener.ora.',
+      'Set TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem) or (ml-kem) in both sqlnet.ora and listener.ora (strip ec and weak tokens).',
     evaluate(ctx) {
       const tlsFiles = ctx.entries.filter(
         (e) =>
@@ -712,10 +762,19 @@ export const AUDIT_RULES = Object.freeze([
           return {
             file: e.path,
             line: 1,
-            evidence: `${e.base} configures Oracle Net / TLS without TLS_KEY_EXCHANGE_GROUPS=hybrid|ml-kem`,
+            evidence: `${e.base} configures Oracle Net / TLS without TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem)`,
           };
         }
-        if (!/(ml-?kem|hybrid|x25519mlkem|secp384r1mlkem)/i.test(hasGroup[1])) {
+        const val = hasGroup[1].trim();
+        const tokens = val
+          .replace(/[()]/g, '')
+          .split(/[\s,:]+/)
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean);
+        const hasValidOraclePqcToken = tokens.some((t) => t === 'hybrid' || t === 'ml-kem');
+        const hasWeakOrLegacyToken = tokens.some((t) => t === 'ec' || t === 'weak');
+        const hasRawOpenSslCurveTypo = tokens.some((t) => /x25519mlkem|secp384r1mlkem|^mlkem\d+$/i.test(t));
+        if (!hasValidOraclePqcToken || hasWeakOrLegacyToken || hasRawOpenSslCurveTypo) {
           const line = lineNumberAt(e.clean, hasGroup.index);
           return {
             file: e.path,
@@ -758,27 +817,24 @@ export const AUDIT_RULES = Object.freeze([
 
   defineRule({
     id: 'ORCL-PQC-007',
-    title: 'Legacy AES128 / AES196 / 3DES168 TDE Tablespace Encryption',
+    title: 'Legacy AES128 / AES196 / 3DES168 / GOST / SEED TDE Tablespace Encryption',
     category: 'PQC-HNDL-RADAR',
     severity: 'HIGH',
-    frameworks: ['NSA-CNSA-2.0', 'DISA-STIG-ORACLE', 'PCI-DSS-4.0', 'HIPAA', 'GDPR-ART-32'],
+    frameworks: ['NSA-CNSA-2.0', 'DISA-STIG-ORACLE', 'PCI-DSS-4.0', 'HIPAA', 'GDPR-ART-32', 'CIS-ORACLE-26AI-1.0.0'],
     pqcImpact: 'GROVER_WEAK_TDE_AT_REST',
     description:
-      'Transparent Data Encryption (TDE) uses AES128, AES196, or 3DES168 instead of Grover-resistant AES256 (19c–23ai) or native AES-256-XTS (26ai).',
+      'Transparent Data Encryption (TDE) uses AES128, AES196, 3DES168, GOST, or SEED instead of Grover-resistant AES256 (Oracle 26ai automatically uses XTS cipher mode for AES256 when COMPATIBLE >= 23.0.0).',
     remediation:
-      'Perform online TDE tablespace rekey: ALTER TABLESPACE <ts> ENCRYPTION ONLINE USING \'AES256\' REKEY (or \'AES-256-XTS\' on Oracle 26ai).',
+      "Perform online TDE tablespace rekey: ALTER TABLESPACE <ts> ENCRYPTION ONLINE USING 'AES256' REKEY; (verifying CIPHERMODE='XTS' on >=23ai/26ai via V$DATABASE_KEY_INFO).",
     evaluate(ctx) {
       const m = findFirstMatch(
         ctx.entries,
-        /(?:ENCRYPT(?:ION)?(?:\s+ONLINE)?\s+USING\s+['"]?(?:AES128|AES196|3DES168)['"]?|ENCRYPTIONALG["']?\s*[:=]\s*["']?(?:AES128|AES196|3DES168)|"algorithm"\s*:\s*"(?:AES128|AES196|3DES168)")/i
+        /(?:ENCRYPT(?:ION)?(?:\s+ONLINE)?\s+USING\s+['"]?(?:AES128|AES196|3DES168|GOST|SEED)['"]?|ENCRYPTIONALG["']?\s*[:=]\s*["']?(?:AES128|AES196|3DES168|GOST|SEED)|"algorithm"\s*:\s*"(?:AES128|AES196|3DES168|GOST|SEED)")/i
       );
       if (m) return m;
-      if (ctx.version === '26ai') {
-        const nonXts = findFirstMatch(
-          ctx.entries,
-          /ENCRYPT(?:ION)?(?:\s+ONLINE)?\s+USING\s+['"]?AES256['"]?(?!-XTS)/i
-        );
-        if (nonXts) return nonXts;
+      if ((ctx.versionSpec?.numericMajor || 19) >= 23) {
+        const cfb = findFirstMatch(ctx.entries, /"cipherMode"\s*:\s*"CFB"/i);
+        if (cfb) return cfb;
       }
       return null;
     },
@@ -789,7 +845,7 @@ export const AUDIT_RULES = Object.freeze([
     title: 'Legacy 10G Password Verifiers Present (DES-Based Hash)',
     category: 'PQC-HNDL-RADAR',
     severity: 'CRITICAL',
-    frameworks: ['CIS-ORACLE-19C-2.0.0', 'DISA-STIG-ORACLE', 'PCI-DSS-4.0', 'SOX'],
+    frameworks: ['CIS-ORACLE-19C-2.0.0', 'CIS-ORACLE-26AI-1.0.0', 'DISA-STIG-ORACLE', 'PCI-DSS-4.0', 'SOX'],
     pqcImpact: 'BROKEN_LEGACY_VERIFIER',
     description:
       'Database accounts retain legacy 10G DES-based case-insensitive password verifiers or allow 10G logon protocols.',
@@ -824,7 +880,7 @@ export const AUDIT_RULES = Object.freeze([
     description:
       'Wallet or X.509 certificate configuration relies solely on RSA-2048 or ECDSA-P256 without FIPS 204 ML-DSA-87 certificate provisioning on a PQC-capable Oracle version.',
     remediation:
-      'Provision FIPS 204 ML-DSA-87 (or hybrid X.509) wallet certificates via orapki / OKV on Oracle 19.32+ or 26ai.',
+      'Provision FIPS 204 ML-DSA-87 (or hybrid X.509) wallet certificates via orapki / OKV on Oracle 19.33+Dec2026CSPU or 23.26.4+Dec2026CSPU.',
     evaluate(ctx) {
       if (!ctx.versionSpec.supportsMlDsaCerts) return null;
       if (/\b(?:ML-DSA-87|MLDSA87|FIPS\s*204)\b/i.test(ctx.allClean)) return null;
@@ -837,37 +893,55 @@ export const AUDIT_RULES = Object.freeze([
 
   defineRule({
     id: 'ORCL-PQC-010',
-    title: 'Oracle Release Update Below Native PQC Baseline (19.32 / 23.26 / 26.0)',
+    title: 'Oracle Release Update Below Dec 2026 CSPU Safe Baseline (19.33 / 21.24 / 23.26.4 + Dec2026CSPU)',
     category: 'PQC-HNDL-RADAR',
-    severity: 'HIGH',
-    cves: ['CVE-2026-71100', 'CVE-2025-9230'],
-    frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2'],
+    severity: 'CRITICAL',
+    cves: ['CVE-2026-127506', 'CVE-2026-127507', 'CVE-2026-75803', 'CVE-2026-71100', 'CVE-2025-9230'],
+    frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2', 'EU-CRA-2027', 'CIS-ORACLE-26AI-1.0.0'],
     pqcImpact: 'MISSING_NATIVE_PQC_RU',
     description:
-      'Reported Oracle Release Update (RU) predates native FIPS 203 ML-KEM TLS 1.3 and CVE-2026-71100 security remediation baselines.',
+      'Reported Oracle Release Update predates 19.33 / 21.24 / 23.26.4 or lacks the Dec 15 2026 CSPU overlay (MOS KB942841), leaving the database exposed to CVE-2026-127506 (CVSS 9.9 Oracle Text), CVE-2026-127507 (CVSS 9.8 Oracle24Shell), and CVE-2026-75803 (CVSS 9.8 OpenSSL).',
     remediation:
-      'Apply Oracle Release Update >= 19.32 (for 19c), >= 23.26 (for 23ai), or upgrade directly to Oracle AI Database 26ai (RU >= 26.0).',
+      'Apply Oracle RU 19.33+Dec2026CSPU, 21.24+Dec2026CSPU, or 23.26.4+Dec2026CSPU (MOS KB942841) and confirm next-gen OpenSSL 3.5+ crypto_provider is active.',
     evaluate(ctx) {
       for (const e of ctx.entries) {
-        const ruFromJson = e.json?.database?.releaseUpdate || e.json?.database?.ru;
+        const db = e.json?.database;
+        const ruFromJson = db?.releaseUpdate || db?.ru || db?.ruVersion;
+        const cspuFlagJson = db?.dec2026CspuApplied ?? e.json?.dec2026CspuApplied;
         if (ruFromJson) {
           const ru = String(ruFromJson);
-          if (ru.startsWith('19.') && compareRuVersion(ru, '19.32') < 0) {
-            return { file: e.path, line: 1, evidence: `Oracle 19c RU ${ru} < required 19.32` };
+          const hasCspuToken = /dec2026cspu|kb942841|cspu.?2026.?12/i.test(ru) || cspuFlagJson === true;
+          if (ru.startsWith('19.') && compareRuVersion(ru, '19.33') < 0) {
+            return { file: e.path, line: 1, evidence: `Oracle 19c RU ${ru} < required 19.33+Dec2026CSPU` };
           }
-          if (ru.startsWith('23.') && compareRuVersion(ru, '23.26') < 0) {
-            return { file: e.path, line: 1, evidence: `Oracle 23ai RU ${ru} < required 23.26` };
+          if (ru.startsWith('21.') && compareRuVersion(ru, '21.24') < 0) {
+            return { file: e.path, line: 1, evidence: `Oracle 21c RU ${ru} < required 21.24+Dec2026CSPU` };
+          }
+          if (ru.startsWith('23.') && compareRuVersion(ru, '23.26.4') < 0) {
+            return { file: e.path, line: 1, evidence: `Oracle 23ai/26ai RU ${ru} < required 23.26.4+Dec2026CSPU` };
+          }
+          if ((ru.startsWith('19.33') || ru.startsWith('21.24') || ru.startsWith('23.26.4')) && !hasCspuToken) {
+            return {
+              file: e.path,
+              line: 1,
+              evidence: `Bare RU ${ru} lacks Dec 15 2026 CSPU overlay (MOS KB942841 — exposed to CVE-2026-127506 CVSS 9.9)`,
+            };
           }
         }
-        const m = /\b(?:release_update|oracle_ru|patch_level)["'\s:=]+(19\.\d+|23\.\d+)/i.exec(
+        const m = /\b(?:release_update|oracle_ru|patch_level)["'\s:=]+(19\.\d+|21\.\d+|23\.\d+(?:\.\d+)?)/i.exec(
           e.clean
         );
         if (m) {
           const ru = m[1];
-          const minRu = ru.startsWith('19.') ? '19.32' : '23.26';
+          const minRu = ru.startsWith('19.') ? '19.33' : ru.startsWith('21.') ? '21.24' : '23.26.4';
+          const hasCspuText = /dec2026cspu|kb942841|cspu_2026_12|dec2026CspuApplied["'\s:=]+true/i.test(e.clean);
           if (compareRuVersion(ru, minRu) < 0) {
             const line = lineNumberAt(e.clean, m.index);
-            return { file: e.path, line, evidence: `Detected RU ${ru} < minimum PQC RU ${minRu}` };
+            return { file: e.path, line, evidence: `Detected RU ${ru} < minimum safe baseline ${minRu}+Dec2026CSPU` };
+          }
+          if (compareRuVersion(ru, minRu) === 0 && !hasCspuText) {
+            const line = lineNumberAt(e.clean, m.index);
+            return { file: e.path, line, evidence: `Bare RU ${ru} missing Dec 15 2026 CSPU overlay (CVE-2026-127506 CVSS 9.9)` };
           }
         }
       }
@@ -2188,6 +2262,14 @@ export const AUDIT_RULES = Object.freeze([
       );
     },
   }),
+  // =========================================================================
+  // v3.0 PILLAR RULES (+110 RULES => 179 TOTAL DETERMINISTIC RULES)
+  // =========================================================================
+  ...WIRE_RULES,
+  ...AIRBAG_TRUST_RULES,
+  ...PATHFINDER_RULES,
+  ...AI_AGENT_SHIELD_RULES,
+  ...PARITY_FENCE_RULES,
 ]);
 
 /**
@@ -2230,7 +2312,7 @@ function computeScores(findings) {
 }
 
 /**
- * Run the full 69-rule deterministic Oracle hardening audit over an in-memory file map.
+ * Run the full 179-rule deterministic Oracle hardening audit over an in-memory file map.
  * @param {Record<string, string>} fileMap - Map of relative file path -> UTF-8 content
  * @param {{ version?: string, topology?: string, pqcMode?: string, categories?: string[] }} [options]
  */
@@ -2261,9 +2343,9 @@ export function auditFiles(fileMap, options = {}) {
         evidence: hit.evidence || hit.matchText || 'Policy violation detected',
         description: rule.description,
         remediation: rule.remediation,
-        cves: [...rule.cves],
-        frameworks: [...rule.frameworks],
-        pqcImpact: rule.pqcImpact,
+        cves: [...(rule.cves || [])],
+        frameworks: [...(rule.frameworks || [])],
+        pqcImpact: rule.pqcImpact || 'NONE',
       });
     } else {
       passedRuleIds.push(rule.id);
