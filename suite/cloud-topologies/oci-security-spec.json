@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OCI Oracle Database Hardening & Security Architecture Specification",
+  "version": "2.0.0",
+  "license": "Apache-2.0",
+  "maintainers": [
+    "Syzygy Holdings B.V. (Standalone EU Entity)",
+    "Syzygy Defense, Inc. (Standalone US Entity)"
+  ],
+  "metadata": {
+    "target_platform": "Oracle Cloud Infrastructure (OCI) Autonomous AI Database (ADB-S / ADB-D) & Exadata Cloud Service (ExaCS)",
+    "compliance_standards": [
+      "CIS Oracle Cloud Infrastructure Foundations Benchmark v3.1.0",
+      "CIS Oracle Database 19c Benchmark v2.0.0",
+      "FIPS 140-3 Level 3 (FIPS 140-2 Level 3 backwards-compatible)",
+      "CNSA 2.0 / NIST FIPS 203 (ML-KEM) & FIPS 204 (ML-DSA)",
+      "SEC Rule 17a-4(f)"
+    ],
+    "generated_date": "2026-12-21T00:00:00Z"
+  },
+  "network_security_group": {
+    "display_name": "nsg-oracle-db-hardened",
+    "compartment_id": "ocid1.compartment.oc1..aaaaaaaasamplecompartment",
+    "security_rules": [
+      {
+        "description": "Strictly allow inbound TCPS on port 2484 from Application Tier Private Subnet (Port 1521 explicitly blocked)",
+        "direction": "INGRESS",
+        "protocol": "6",
+        "source_type": "CIDR_BLOCK",
+        "source": "10.0.2.0/24",
+        "is_stateless": false,
+        "tcp_options": {
+          "destination_port_range": {
+            "min": 2484,
+            "max": 2484
+          }
+        }
+      },
+      {
+        "description": "Allow secure outbound KMS cryptographic calls to OCI Dedicated Vault HSM",
+        "direction": "EGRESS",
+        "protocol": "6",
+        "destination_type": "SERVICE_CIDR_BLOCK",
+        "destination": "all-phx-services-in-oracle-services-network",
+        "is_stateless": false,
+        "tcp_options": {
+          "destination_port_range": {
+            "min": 443,
+            "max": 443
+          }
+        }
+      }
+    ]
+  },
+  "autonomous_database_spec": {
+    "display_name": "adb_pqc_defense_prod",
+    "db_name": "ADBPQCPROD",
+    "db_version": "26ai",
+    "supported_versions": ["19c", "23ai", "26ai"],
+    "is_dedicated": true,
+    "isMtlsConnectionRequired": true,
+    "isAccessControlEnabled": true,
+    "whitelistedIps": ["10.0.2.0/24"],
+    "subnet_id": "ocid1.subnet.oc1.phx.aaaaaaaasampleprivatedbsubnet",
+    "nsg_ids": [
+      "ocid1.networksecuritygroup.oc1.phx.aaaaaaaansgoracledbhardened"
+    ],
+    "private_endpoint_label": "adb-pqc-pe",
+    "private_endpoint_ip": "10.0.10.15",
+    "kms_key_id": "ocid1.key.oc1.phx.aaaaaaaamek-oracle-tde-production",
+    "vault_id": "ocid1.vault.oc1.phx.aaaaaaaavault-oracle-dedicated-fips-l3",
+    "walletless_tls_guard": {
+      "require_private_endpoint": true,
+      "require_ip_acl_or_nsg": true,
+      "prohibit_public_endpoint_without_mtls": true,
+      "minimum_tls_version": "1.3",
+      "tls_key_exchange_groups": "hybrid"
+    },
+    "customer_contacts": [
+      { "email": "incident-response-team@syzygy.internal" },
+      { "email": "secops-breakglass@syzygy.internal" }
+    ],
+    "security_controls": {
+      "tls_authentication": "MUTUAL",
+      "sql_firewall_enabled": true,
+      "sql_firewall_mode": "ENFORCE_ALL",
+      "ords_public_user_firewall_protected": true,
+      "data_safe_registered": true,
+      "operations_insights_enabled": true,
+      "database_vault_enabled": true
+    }
+  },
+  "kms_vault_hsm_spec": {
+    "vault_type": "DEDICATED",
+    "display_name": "vault-oracle-dedicated-fips-l3",
+    "compartment_id": "ocid1.compartment.oc1..aaaaaaaasamplecompartment",
+    "cmk_customer_managed_key_enforced": true,
+    "prohibit_oracle_managed_keys_for_regulated_data": true,
+    "cis_oci_v3_1_0_controls": ["4.1", "4.2", "4.3", "5.1.2"],
+    "hsm_cluster": {
+      "fips_level": "140-3 Level 3 (140-2 Level 3 backwards-compatible)",
+      "cluster_state": "ACTIVE"
+    },
+    "master_encryption_key": {
+      "display_name": "mek-oracle-tde-production",
+      "key_type": "OCI_VAULT_HSM_CMK",
+      "key_shape": {
+        "algorithm": "AES",
+        "length": 32
+      },
+      "protection_mode": "HSM",
+      "auto_key_rotation_schedule": {
+        "rotation_interval_in_days": 90
+      },
+      "lifecycle_protection": {
+        "minimum_cancellation_window_days": 30,
+        "prohibit_instant_deletion": true
+      }
+    }
+  },
+  "immutable_worm_storage": {
+    "bucket_name": "oci-oracle-immutable-backups-worm",
+    "storage_tier": "Archive",
+    "versioning": "Enabled",
+    "retention_rules": [
+      {
+        "display_name": "worm-compliance-retention-365d",
+        "duration": {
+          "time_amount": 365,
+          "time_unit": "DAYS"
+        },
+        "retention_rule_status": "LOCKED",
+        "allow_rule_modification": false
+      }
+    ],
+    "kms_key_id": "ocid1.key.oc1.phx.aaaaaaaamek-oracle-tde-production"
+  },
+  "disaster_recovery_standby": {
+    "standby_type": "AUTONOMOUS_DATA_GUARD",
+    "standby_region": "us-ashburn-1",
+    "protection_mode": "MAXIMUM_AVAILABILITY",
+    "fast_start_failover_enabled": true,
+    "automatic_failover_threshold_seconds": 30,
+    "transport_security": "TCPS_PORT_2484"
+  },
+  "ashburn_reinforced_network_vcn_10_40": {
+    "vcn_name": "aegis-ashburn-reinforced-hub-vcn",
+    "vcn_cidr": "10.40.0.0/16",
+    "peered_odb_vcn_cidr": "10.0.0.0/16",
+    "local_peering_gateway_name": "aegis-hub-to-odb-lpg",
+    "lpg_peering_status": "PEERED_ACTIVE_LOW_LATENCY",
+    "segmented_subnets": [
+      {
+        "subnet_name": "aegis-dmz-nfw-subnet-01",
+        "cidr_block": "10.40.1.0/24",
+        "tier": "DMZ_NETWORK_FIREWALL",
+        "zpr_security_attribute": "aegis-pqc-zpr:network-zone=dmz-nfw-tier"
+      },
+      {
+        "subnet_name": "aegis-confidential-compute-subnet-02",
+        "cidr_block": "10.40.10.0/24",
+        "tier": "CONFIDENTIAL_COMPUTE_TIER",
+        "zpr_security_attribute": "aegis-pqc-zpr:compute-tier=confidential-sev-snp"
+      },
+      {
+        "subnet_name": "aegis-hsm-storage-vault-subnet-03",
+        "cidr_block": "10.40.20.0/24",
+        "tier": "HSM_STORAGE_VAULT_TIER",
+        "zpr_security_attribute": "aegis-pqc-zpr:storage-tier=worm-hsm-vault"
+      },
+      {
+        "subnet_name": "aegis-gpu-rocev2-rdma-subnet-04",
+        "cidr_block": "10.40.30.0/24",
+        "tier": "GPU_ROCEV2_RDMA_CLUSTER",
+        "zpr_security_attribute": "aegis-pqc-zpr:gpu-cluster=rocev2-rdma-isolated"
+      }
+    ],
+    "service_gateway": {
+      "gateway_name": "aegis-ashburn-osn-service-gw",
+      "osn_service_cidr": "all-iad-services-in-oracle-services-network",
+      "public_internet_bypass_verified": true
+    },
+    "zpr_zero_trust_packet_routing": {
+      "namespace": "aegis-pqc-zpr",
+      "policy_name": "aegis-ashburn-zero-trust-lattice-policy",
+      "enforcement_mode": "ENFORCED_STRICT"
+    }
+  },
+  "oci_network_firewall_waf_waa": {
+    "firewall_name": "aegis-ashburn-pqc-nfw-01",
+    "subnet_ip": "10.40.1.10",
+    "engine_architecture": "Palo Alto Networks Next-Gen Firewall Engine (OCI Native Managed)",
+    "inspection_mode": "TLS_1_3_HYBRID_PQC_STRICT",
+    "pqc_hybrid_kem": "X25519MLKEM768 / ML-KEM-1024",
+    "suricata_signatures_loaded": 48920,
+    "deception_enclave_sinkhole": "gs://aegis-deception-enclave-sandbox-09",
+    "waf_policy_name": "aegis-ashburn-edge-waf-waa-policy",
+    "owasp_crs_version": "OWASP CRS 3.3.5 + PQC Canary API Shield",
+    "rate_limit_rps": 2500,
+    "waa_acceleration_enabled": true
+  },
+  "multicloud_drg_pqc_ipsec_fastconnect": {
+    "drg_name": "aegis-ashburn-multicloud-pqc-drg",
+    "drg_ocid": "ocid1.drg.oc1.iad.aaaaaaaaaegisashburndrg01",
+    "tunnels": [
+      {
+        "tunnel_id": "TUNNEL-AWS-ARN-01",
+        "peer_cloud": "AWS_EU_NORTH_1",
+        "transport_type": "SITE_TO_SITE_IPSEC_PQC_IKEV2",
+        "pqc_kem_algorithm": "ML-KEM-1024 + AES-256-GCM (RFC 9370 Hybrid IKEv2)",
+        "bgp_asn_local": 31898,
+        "bgp_asn_remote": 64512,
+        "remote_subnet_cidr": "10.120.0.0/16",
+        "bandwidth_gbps": 10,
+        "status": "UP_PQC_ENCRYPTED"
+      },
+      {
+        "tunnel_id": "TUNNEL-AZURE-EASTUS-02",
+        "peer_cloud": "AZURE_EASTUS_INTERCONNECT",
+        "transport_type": "OCI_AZURE_INTERCONNECT_EXPRESSROUTE",
+        "pqc_kem_algorithm": "MACsec-256-GCM + ML-KEM-1024 Key Wrap",
+        "bgp_asn_local": 31898,
+        "bgp_asn_remote": 12076,
+        "remote_subnet_cidr": "10.130.0.0/16",
+        "bandwidth_gbps": 40,
+        "status": "UP_PQC_ENCRYPTED"
+      },
+      {
+        "tunnel_id": "TUNNEL-GCP-IAD-03",
+        "peer_cloud": "GCP_US_EAST4_INTERCONNECT",
+        "transport_type": "FASTCONNECT_40G_MACSEC_MLKEM1024",
+        "pqc_kem_algorithm": "IEEE 802.1AE MACsec-256 + ML-KEM-1024 + ML-DSA-87",
+        "bgp_asn_local": 31898,
+        "bgp_asn_remote": 16550,
+        "remote_subnet_cidr": "10.128.0.0/20",
+        "bandwidth_gbps": 40,
+        "status": "UP_PQC_ENCRYPTED"
+      }
+    ]
+  },
+  "storage_block_cmk_fss_spec": {
+    "worm_buckets": [
+      {
+        "bucket_name": "aegis-pqc-audit-ledger-worm-iad",
+        "retention_days": 365,
+        "retention_rule_status": "LOCKED",
+        "compliance_standard": "SEC 17a-4(f) & DoD 5015.2 WORM",
+        "object_events_enabled": true,
+        "replication_target_region": "us-gov-ashburn-1"
+      },
+      {
+        "bucket_name": "aegis-cbom-immutable-backups-iad",
+        "retention_days": 365,
+        "retention_rule_status": "LOCKED",
+        "compliance_standard": "SEC 17a-4(f) & DoD 5015.2 WORM",
+        "object_events_enabled": true,
+        "replication_target_region": "us-phoenix-1"
+      }
+    ],
+    "block_volume_cmk": {
+      "volume_name": "aegis-pqc-nvme-cmk-vol-01",
+      "size_gb": 2048,
+      "vpus_per_gb": 120,
+      "performance_tier": "Ultra High Performance (120 VPUs/GB)",
+      "max_iops": 300000,
+      "throughput_mbps": 2400,
+      "in_transit_encryption": true,
+      "kms_key_name": "aegis-pqc-tde-mldsa87-share4-key"
+    },
+    "file_storage_fss": {
+      "file_system_name": "aegis-pqc-shared-fss-01",
+      "mount_target_ip": "10.40.20.15",
+      "export_path": "/aegis_pqc_shared_fss",
+      "nfs_version": "NFSv4.1_KRB5P_TLS",
+      "in_transit_encryption_tls": true
+    }
+  }
+}

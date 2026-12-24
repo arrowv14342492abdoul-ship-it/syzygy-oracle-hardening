@@ -1,0 +1,95 @@
+# ==============================================================================
+# SPDX-License-Identifier: Apache-2.0
+# Legacy Oracle 11g R2 & 12c Hardened Network Profile (sqlnet_11g_12c_compat.ora)
+# Target Versions: Oracle Database 11g R2 (11.2.0.4) & 12c (12.1 / 12.2)
+# Maintainers: Syzygy Holdings B.V. (Standalone EU Entity)
+#              Syzygy Defense, Inc. (Standalone US Entity)
+# References: CVE-2012-1675 (TNS Listener Poisoning - COST Mitigation)
+#             CIS Oracle Database 11g / 12c Benchmark
+# ==============================================================================
+# POST-QUANTUM COMPENSATING CONTROL ARCHITECTURE (TLS 1.3 ML-KEM REVERSE PROXY):
+#   Oracle 11g R2 and 12c do NOT support native TLS 1.3 or ML-KEM PQC key
+#   exchange (TLS 1.2 uses classical ECDHE; NNE uses classical DH).
+#   To protect legacy 11g/12c estates from Harvest Now, Decrypt Later (HNDL):
+#     1. Bind the legacy Oracle listener strictly to loopback (127.0.0.1) or IPC.
+#     2. Deploy a TLS 1.3 ML-KEM terminating reverse proxy (Envoy / HAProxy /
+#        stunnel linked against OpenSSL 3.5+ / FIPS 140-3 + X25519MLKEM768 or
+#        ML-KEM-1024) on the host perimeter listening on TCP :2484 with mTLS.
+#     3. Proxy decrypted authenticated client traffic over loopback TCPS/IPC
+#        to the local 11g/12c listener. Never expose raw 11g/12c ports to WAN.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Class of Secure Transport (COST) - CVE-2012-1675 Mitigation
+# Place these listener-scoped COST directives in $ORACLE_HOME/network/admin/listener.ora
+# (shown here for unified legacy deployment verification):
+# Restricts dynamic service registration exclusively to local IPC transport so
+# remote unauthenticated nodes cannot poison the TNS listener registration table.
+# For RAC nodes requiring remote registration, replace (IPC) with (IPC, TCPS).
+# ------------------------------------------------------------------------------
+SECURE_REGISTER_LISTENER = (IPC)
+SECURE_CONTROL_LISTENER = (IPC)
+ADMIN_RESTRICTIONS_LISTENER = ON
+DYNAMIC_REGISTRATION_LISTENER = OFF
+VALID_NODE_CHECKING_REGISTRATION_LISTENER = ON
+
+# ------------------------------------------------------------------------------
+# 2. Password Verifier Protocol Floor
+# For 12c (12.2+): Set 12a to enforce SHA-512 12C verifiers exclusively.
+# For 11g R2 (11.2.0.4): Set 11 temporarily while purging weak 10G DES hashes
+# using database/11g_r2_legacy_airbag.sql, then upgrade to 19c/26ai + 12a.
+# ------------------------------------------------------------------------------
+SQLNET.ALLOWED_LOGON_VERSION_SERVER = 12
+SQLNET.ALLOWED_LOGON_VERSION_CLIENT = 12
+
+# ------------------------------------------------------------------------------
+# 3. Native Network Encryption (AES-256) & SHA-256/512 Checksumming
+# NOTE: NNE uses classical Diffie-Hellman (NOT quantum-safe); pair with the
+# TLS 1.3 ML-KEM terminating reverse proxy documented above for PQC protection.
+# ------------------------------------------------------------------------------
+SQLNET.ENCRYPTION_SERVER = REQUIRED
+SQLNET.ENCRYPTION_TYPES_SERVER = (AES256, AES192)
+SQLNET.ENCRYPTION_CLIENT = REQUIRED
+SQLNET.ENCRYPTION_TYPES_CLIENT = (AES256, AES192)
+
+SQLNET.CRYPTO_CHECKSUM_SERVER = REQUIRED
+SQLNET.CRYPTO_CHECKSUM_TYPES_SERVER = (SHA512, SHA384, SHA256)
+SQLNET.CRYPTO_CHECKSUM_CLIENT = REQUIRED
+SQLNET.CRYPTO_CHECKSUM_TYPES_CLIENT = (SHA512, SHA384, SHA256)
+
+# ------------------------------------------------------------------------------
+# 4. Legacy Local Loopback TCPS (TLS 1.2 Maximum Native on 11.2.0.4 / 12c)
+# Terminates loopback handoffs from the perimeter TLS 1.3 ML-KEM reverse proxy.
+# ------------------------------------------------------------------------------
+SSL_VERSION = 1.2
+SSL_CLIENT_AUTHENTICATION = TRUE
+SSL_SERVER_DN_MATCH = ON
+SSL_CIPHER_SUITES = (
+  TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+  TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+)
+
+WALLET_LOCATION =
+  (SOURCE =
+    (METHOD = FILE)
+    (METHOD_DATA =
+      (DIRECTORY = /opt/oracle/admin/orcl/wallet)
+    )
+  )
+
+# ------------------------------------------------------------------------------
+# 5. Valid Node Checking (Loopback + Authorized Proxy Only) & DoS Timeouts
+# ------------------------------------------------------------------------------
+TCP.VALIDNODE_CHECKING = YES
+TCP.INVITED_NODES = (127.0.0.1, localhost)
+SQLNET.INBOUND_CONNECT_TIMEOUT = 10
+SQLNET.EXPIRE_TIME = 10
+SQLNET.SEND_TIMEOUT = 30
+SQLNET.RECV_TIMEOUT = 30
+
+# ------------------------------------------------------------------------------
+# 6. Logging & Trace Suppression
+# ------------------------------------------------------------------------------
+DIAG_ADR_ENABLED = ON
+TRACE_LEVEL_SERVER = OFF
+TRACE_LEVEL_CLIENT = OFF
