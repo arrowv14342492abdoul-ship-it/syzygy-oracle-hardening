@@ -1,5 +1,12 @@
 # `@syzygy-pqc/oracle-hardening` v3.0.0
 
+<!-- SYZYGY_W87_BADGES_START -->
+[![npm version](https://img.shields.io/npm/v/%40syzygy-pqc%2Foracle-hardening?color=06b6d4&label=npm)](https://www.npmjs.com/package/@syzygy-pqc/oracle-hardening)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](./LICENSE)
+[![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-3b82f6.svg)](https://nodejs.org)
+[![Commercial Pro & x402](https://img.shields.io/badge/SYZYGY%20Pro%20%26%20x402-syzygy--pqc.eu-8b5cf6.svg)](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo)
+<!-- SYZYGY_W87_BADGES_END -->
+
 **Zero-Dependency Post-Quantum, Multi-Cloud & AI Oracle Database (`11g`–`26ai`) Security CLI, Live Wire Prober, 5-Tier Privilege Attack-Path Min-Cut Solver, Cross-Topology Parity & Residency Firewall, AWS RDS Custom 2027 Migration Compiler, ZDLRA DORA Clean-Room Prover, SARIF 2.1.0 & CycloneDX 1.6 DB-CBOM Engine.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
@@ -90,3 +97,21 @@ Thin compatibility aliases are also supported: `wallet-audit`, `sign-receipt`, `
 Licensed under the **[Apache License, Version 2.0](./LICENSE)** (`€0` Free Forever, zero runtime dependencies, 100% air-gap compatible).
 
 Authored and maintained by **Syzygy Holdings B.V. (Standalone EU Entity)** & **Syzygy Defense, Inc. (Standalone US Entity)**.
+
+<!-- SYZYGY_W87_PLG_START -->
+---
+
+## Commercial Pro, Enterprise Fleet & Autonomous `x402` API
+
+This CLI is **€0 Forever (Apache-2.0)** for local and CI/CD verification. Need continuous multi-cluster automation, offline FIPS 204 ML-DSA-87 compliance certificates (`.syzygy-lic.json`), or pay-per-call AI agent verification?
+
+| Tier | Deployment & Capabilities | Pricing | Action |
+| :--- | :--- | :--- | :--- |
+| **Apache-2.0 Open-Core** | Local CLI, GitHub Actions, SARIF / CycloneDX CBOM | **€0 Forever** | `yarn add @syzygy-pqc/oracle-hardening` |
+| **Pro Starter (Self-Serve Card / SEPA)** | 14-day business-email trial or instant `.syzygy-lic.json` ML-DSA-87 license (`--license`) | **From €399/mo** | [Start Pro / 14d Trial](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |
+| **Enterprise Suite (`SYZ-ORACLE-SHIELD Fleet`)** | Multi-cluster SLA, DORA Art. 28 exit escrow, PEPPOL BIS 3.0 PO / SEPA Instant (-1% rebate) | **Fixed-Firm Commercial** | [Commercial Deal-Room](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |
+| **Autonomous `x402` v2 API** | Pay-per-call Base Mainnet EURC/USDC or prepaid credits (`POST /api/x402/invoke/oracle-cbom-audit`) | **Micro-metered** | [`oracle-cbom-audit`](https://syzygy-pqc.eu/api/x402/invoke/oracle-cbom-audit) |
+
+- **Offline License Verification:** Pass `--license ./org.syzygy-lic.json` (or `SYZYGY_LICENSE`) for offline FIPS 204 ML-DSA-87 attestation badges in CI logs.
+- **Sovereign Portal & Security Contact:** [https://syzygy-pqc.eu](https://syzygy-pqc.eu/?dealroom=commercial) · `security@syzygy-pqc.eu` · Maintained by **Syzygy Holdings B.V.** (Netherlands · Standalone EU Entity).
+<!-- SYZYGY_W87_PLG_END -->
