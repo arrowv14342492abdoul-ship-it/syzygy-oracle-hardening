@@ -1,0 +1,83 @@
+name: CI & Verified Release — @syzygy-pqc/oracle-hardening
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-verify:
+    name: Node ${{ matrix.node }} · Zero-Dep Oracle Hardening Suite
+    runs-on: ubuntu-latest
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Enforce Zero Runtime Dependencies
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const depCount = Object.keys(pkg.dependencies || {}).length;
+            if (depCount !== 0) throw new Error(`Expected 0 dependencies, got ${depCount}`);
+          '
+      - name: Run Full Test Suite (node --test)
+        run: node --test test/oracleHardening.test.mjs test/liveLoopbackHarness.test.mjs
+      - name: Verify Clean JSON / SARIF 2.1.0 / Strict CycloneDX 1.6 CLI Output
+        run: |
+          set -euo pipefail
+          TMPDIR="$(mktemp -d)"
+          printf 'SSL_VERSION = 1.2\nSQLNET.ENCRYPTION_TYPES_SERVER = (AES128)\n' > "$TMPDIR/sqlnet.ora"
+          node bin/syzygy-oracle-hardening.mjs audit "$TMPDIR" --version 19c --format json --fail-on none > "$TMPDIR/audit.json"
+          node bin/syzygy-oracle-hardening.mjs audit "$TMPDIR" --version 19c --format sarif --fail-on none > "$TMPDIR/audit.sarif"
+          node bin/syzygy-oracle-hardening.mjs cbom "$TMPDIR" --version 19c --out "$TMPDIR/cbom.json"
+          node -e '
+            const fs = require("node:fs");
+            const audit = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const sarif = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+            const cbom = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+            if (!Array.isArray(audit.findings) || audit.findings.length === 0) throw new Error("Expected findings in audit.json");
+            if (sarif.version !== "2.1.0" || sarif.runs?.[0]?.tool?.driver?.rules?.length !== 179) throw new Error("Invalid SARIF 2.1.0");
+            if (cbom.specVersion !== "1.6" || "syzygyAuditSummary" in cbom) throw new Error("CycloneDX 1.6 root schema violation");
+          ' "$TMPDIR/audit.json" "$TMPDIR/audit.sarif" "$TMPDIR/cbom.json"
+          rm -rf "$TMPDIR"
+      - name: Verify npm pack --dry-run
+        run: npm pack --dry-run --json > /dev/null
+
+  publish-provenance:
+    name: Publish to npm with Provenance
+    needs: test-and-verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish with OIDC Provenance
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret not configured; skipping publish."
+            exit 0
+          fi
+          npm publish --provenance --access public
