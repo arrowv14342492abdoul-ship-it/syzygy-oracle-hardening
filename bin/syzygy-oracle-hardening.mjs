@@ -8,7 +8,19 @@ import {
 } from './_syzygyLicenseClient.mjs';
 try {
   const __syzArgv = process.argv.slice(2);
-  const __syzJson = __syzArgv.includes('--json') || __syzArgv.includes('--sarif') || __syzArgv.some((a) => a.startsWith('--format=json') || a.startsWith('--format=sarif'));
+  const __syzFmtIdx = __syzArgv.indexOf('--format');
+  const __syzFmtNext = __syzFmtIdx >= 0 ? String(__syzArgv[__syzFmtIdx + 1] || '').toLowerCase() : '';
+  const __syzJson =
+    __syzArgv.includes('--json') ||
+    __syzArgv.includes('--sarif') ||
+    __syzArgv[0] === 'cbom' ||
+    __syzArgv[0] === 'receipt' ||
+    __syzArgv[0] === 'sign-receipt' ||
+    __syzArgv[0] === 'verify-receipt' ||
+    __syzArgv[0] === 'disclose' ||
+    __syzArgv[0] === 'verify-disclosure' ||
+    ['json', 'sarif', 'sarif-2.1.0', 'cbom', 'cyclonedx'].includes(__syzFmtNext) ||
+    __syzArgv.some((a) => /^--format=(?:json|sarif|sarif-2\.1\.0|cbom|cyclonedx)$/i.test(a));
   const __syzQuiet = __syzArgv.includes('--quiet') || process.env.SYZYGY_QUIET === '1';
   const __syzLic = __syzResolveLic(__syzArgv, process.env);
   if (__syzLic.present && __syzLic.certificate) {
@@ -18,14 +30,14 @@ try {
   }
   process.on('exit', (code) => {
     try {
-      __syzEmitCta({ pkgSlug: 'oracle-hardening', starterSkuId: 'syz-oracle-pqc-starter-mo', cliffSlug: 'cnsa2-cra-nis2-jan1', quiet: __syzQuiet, jsonMode: __syzJson, exitCode: typeof code === 'number' ? code : 0 });
+      __syzEmitCta({ pkgSlug: 'oracle-hardening', starterSkuId: 'syz-oracle-pqc-starter-mo', priceLabel: '€299/mo', cliffSlug: 'cnsa2-cra-nis2-jan1', quiet: __syzQuiet, jsonMode: __syzJson, exitCode: typeof code === 'number' ? code : 0 });
     } catch {}
   });
 } catch {}
 /* END_SYZYGY_W87_LICENSE_PLG_HOOK */
 /**
- * @fileoverview Executable CLI for @syzygy-pqc/oracle-hardening v3.0.0.
- * Zero external dependencies — pure Node.js (>=18) ESM built-ins only.
+ * @fileoverview Executable CLI for @syzygy-pqc/oracle-hardening v3.1.0.
+ * Zero external dependencies — pure Node.js (>=22) ESM built-ins only.
  *
  * 17 Canonical Subcommands (7 preserved v2.0 + 10 v3.0 pillar verbs) + thin aliases:
  *   v2.0: audit, generate, pqc-check, cbom, emergency, collect-sql, list-rules
@@ -87,7 +99,7 @@ import {
 const HELP_TEXT = `${PACKAGE_NAME} v${PACKAGE_VERSION}
 Zero-dependency Post-Quantum, Multi-Cloud & AI Oracle Database (11g–26ai) Security CLI
 ${PACKAGE_AUTHOR} | Apache-2.0 License
-7 Versions · 20 Topologies · 179 Rules · 16 CVEs · 14 Compliance Frameworks
+7 Versions · 20 Topologies · 179 Rules · 15 Verified CVEs · 14 Compliance Frameworks
 
 USAGE:
   syzygy-oracle-hardening <subcommand> [path|target] [options]
@@ -222,6 +234,15 @@ function handleReceiptAction(action, positionals, flags) {
     if (pubOut && signed.publicKeyBundle) {
       emitOutput(`${JSON.stringify(signed.publicKeyBundle, null, 2)}\n`, pubOut);
     }
+    const merkleOut =
+      typeof flags['merkle-out'] === 'string'
+        ? flags['merkle-out']
+        : outPath
+          ? `${outPath}.merkle.private.json`
+          : null;
+    if (merkleOut && signed.merklePrivateState) {
+      emitOutput(`${JSON.stringify(signed.merklePrivateState, null, 2)}\n`, merkleOut);
+    }
     emitOutput(`${JSON.stringify(outPath ? receiptObj : signed, null, 2)}\n`, outPath);
     return 0;
   }
@@ -239,12 +260,18 @@ function handleReceiptAction(action, positionals, flags) {
   if (act === 'disclose') {
     const receiptPath = positionals[0];
     const receipt = readJsonFile(receiptPath, 'receipt');
+    let merklePrivateState = null;
+    if (typeof flags.merkle === 'string') {
+      merklePrivateState = readJsonFile(flags.merkle, '--merkle');
+    } else if (receiptPath && fs.existsSync(path.resolve(`${receiptPath}.merkle.private.json`))) {
+      merklePrivateState = readJsonFile(`${receiptPath}.merkle.private.json`, 'merkle private state');
+    }
     const rulesRaw = typeof flags.rules === 'string' ? flags.rules : '';
     const rules = rulesRaw
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const proof = createSelectiveDisclosure(receipt, null, {
+    const proof = createSelectiveDisclosure(receipt, merklePrivateState, {
       rules,
       redactEvidence: flags['redact-evidence'] !== 'false',
     });

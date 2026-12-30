@@ -65,12 +65,121 @@ const IGNORED_DIRS = new Set([
 const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024;
 
 /**
- * Strip line comments while preserving exact newline positions so 1-indexed line lookup remains exact.
+ * Mask SQL/RMAN/DGMGRL comments (`--`, block comments) AND single-quoted SQL string literals
+ * while preserving exact newline offsets so 1-indexed line reporting stays exact and SQL string
+ * literals like `SELECT 'GRANT DBA TO PUBLIC' FROM DUAL` do not trigger false positives.
+ * @param {string} content
+ */
+function stripSqlCommentsAndLiteralsPreserveLines(content) {
+  let out = '';
+  let i = 0;
+  const n = content.length;
+  while (i < n) {
+    const ch = content[i];
+    const next = i + 1 < n ? content[i + 1] : '';
+    // Line comment: -- ...
+    if (ch === '-' && next === '-') {
+      out += '  ';
+      i += 2;
+      while (i < n && content[i] !== '\n') {
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+    // Block comment: /* ... */
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < n) {
+        if (content[i] === '*' && i + 1 < n && content[i + 1] === '/') {
+          out += '  ';
+          i += 2;
+          break;
+        }
+        out += content[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+    // Single-quoted SQL string literal: '...' (with '' escape)
+    if (ch === "'") {
+      out += "'";
+      i += 1;
+      while (i < n) {
+        const c = content[i];
+        if (c === "'" && i + 1 < n && content[i + 1] === "'") {
+          out += '  ';
+          i += 2;
+          continue;
+        }
+        if (c === "'") {
+          out += "'";
+          i += 1;
+          break;
+        }
+        out += c === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Strip hash comments (`# ...`) outside single/double quotes while preserving newlines.
+ * @param {string} content
+ */
+function stripHashCommentsPreserveLines(content) {
+  let out = '';
+  let i = 0;
+  let quote = '';
+  const n = content.length;
+  while (i < n) {
+    const ch = content[i];
+    if (ch === '\n') {
+      quote = '';
+      out += '\n';
+      i += 1;
+      continue;
+    }
+    if (!quote && (ch === '"' || ch === "'")) {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (quote && ch === quote && content[i - 1] !== '\\') {
+      quote = '';
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (!quote && ch === '#') {
+      while (i < n && content[i] !== '\n') {
+        out += ' ';
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Strip line/block comments (and SQL string literals) while preserving exact newline positions
+ * so 1-indexed line lookup remains exact.
  * @param {string} content
  * @param {string} filename
  */
 function stripCommentsPreserveLines(content, filename) {
   const lower = filename.toLowerCase();
+  const base = path.posix.basename(lower.replace(/\\/g, '/'));
   if (lower.endsWith('.json')) {
     return content;
   }
@@ -79,8 +188,16 @@ function stripCommentsPreserveLines(content, filename) {
   }
   const isSql =
     lower.endsWith('.sql') || lower.endsWith('.rman') || lower.endsWith('.dgmgrl');
+  if (isSql) {
+    return stripSqlCommentsAndLiteralsPreserveLines(content);
+  }
+  const hasNoExtension = !base.includes('.');
   const isHash =
+    hasNoExtension ||
     lower.endsWith('.ora') ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.pfile') ||
+    lower.endsWith('.spfile') ||
     lower.endsWith('.conf') ||
     lower.endsWith('.cfg') ||
     lower.endsWith('.sh') ||
@@ -94,11 +211,8 @@ function stripCommentsPreserveLines(content, filename) {
     lower.endsWith('.env');
 
   let out = content;
-  if (isSql) {
-    out = out.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
-    out = out.replace(/--[^\n]*/g, (m) => ' '.repeat(m.length));
-  } else if (isHash) {
-    out = out.replace(/(^|\s)#[^\n]*/g, (m, p1) => p1 + ' '.repeat(m.length - p1.length));
+  if (isHash) {
+    out = stripHashCommentsPreserveLines(out);
     if (lower.endsWith('.tf') || lower.endsWith('.tfvars')) {
       out = out.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
       out = out.replace(/(^|\s)\/\/[^\n]*/g, (m, p1) => p1 + ' '.repeat(m.length - p1.length));
@@ -900,7 +1014,7 @@ export const AUDIT_RULES = Object.freeze([
     frameworks: ['NSA-CNSA-2.0', 'EU-DORA', 'EU-NIS2', 'EU-CRA-2027', 'CIS-ORACLE-26AI-1.0.0'],
     pqcImpact: 'MISSING_NATIVE_PQC_RU',
     description:
-      'Reported Oracle Release Update predates 19.33 / 21.24 / 23.26.4 or lacks the Dec 15 2026 CSPU overlay (MOS KB942841), leaving the database exposed to CVE-2026-127506 (CVSS 9.9 Oracle Text), CVE-2026-127507 (CVSS 9.8 Oracle24Shell), and CVE-2026-75803 (CVSS 9.8 OpenSSL).',
+      'Reported Oracle Release Update predates 19.33 / 21.24 / 23.26.4 or lacks the Dec 15 2026 CSPU overlay (MOS KB942841), leaving the database exposed to CVE-2026-127506 (CVSS 9.9 Oracle Text), CVE-2026-127507 (CVSS 9.8 Oracle24Shell on <=19.32/<=21.24/<=23.26.3), and CVE-2026-75803 (CVSS 9.1 OpenSSL).',
     remediation:
       'Apply Oracle RU 19.33+Dec2026CSPU, 21.24+Dec2026CSPU, or 23.26.4+Dec2026CSPU (MOS KB942841) and confirm next-gen OpenSSL 3.5+ crypto_provider is active.',
     evaluate(ctx) {
@@ -1058,10 +1172,15 @@ export const AUDIT_RULES = Object.freeze([
         const hasCheck = /TCP\.VALIDNODE_CHECKING\s*=\s*YES\b/i.test(e.clean);
         const hasInvited = /TCP\.INVITED_NODES\s*=\s*\([^)]+\)/i.test(e.clean);
         if (!hasCheck || !hasInvited) {
+          const missing = !hasCheck && !hasInvited
+            ? 'TCP.VALIDNODE_CHECKING=YES and TCP.INVITED_NODES allow-list'
+            : !hasCheck
+              ? 'TCP.VALIDNODE_CHECKING=YES'
+              : 'TCP.INVITED_NODES allow-list';
           return {
             file: e.path,
             line: 1,
-            evidence: `${e.base} missing TCP.VALIDNODE_CHECKING=YES or TCP.INVITED_NODES allow-list`,
+            evidence: `${e.base} missing ${missing}`,
           };
         }
       }
@@ -1103,22 +1222,22 @@ export const AUDIT_RULES = Object.freeze([
 
   defineRule({
     id: 'ORCL-NET-006',
-    title: 'CVE-2026-71100 Oracle Net Unauthenticated Information Disclosure Exposure',
+    title: 'CVE-2026-71100 RDBMS / Oracle Net Non-mTLS Access Control Exposure',
     category: 'NETWORK-TNS',
-    severity: 'CRITICAL',
+    severity: 'MEDIUM',
     cves: ['CVE-2026-71100'],
     frameworks: ['EU-NIS2', 'EU-DORA', 'DISA-STIG-ORACLE', 'CIS-ORACLE-19C-2.0.0'],
     description:
-      'Oracle Net Services on affected versions (19c/21c/23ai) lacks mutual TLS (TLS_CLIENT_AUTHENTICATION=TRUE) or allows unauthenticated TNS probing vulnerable to CVE-2026-71100.',
+      'Oracle Database Server RDBMS over Oracle Net on affected versions (19c/21c/23ai/26ai <=23.26.3) lacks mutual TLS (TLS_CLIENT_AUTHENTICATION=TRUE) or allows unauthenticated TNS probing (CVE-2026-71100, CVSS 5.3 MEDIUM).',
     remediation:
-      'Apply RU >= 19.32 / 23.26 / 26.0, enforce TLS_CLIENT_AUTHENTICATION=TRUE on TCPS :2484, disable TCP :1521, and enable TCP.VALIDNODE_CHECKING=YES.',
+      'Apply RU >= 19.33 / 21.24 / 23.26.4 (+ Dec 2026 CSPU), enforce TLS_CLIENT_AUTHENTICATION=TRUE on TCPS :2484, disable TCP :1521, and enable TCP.VALIDNODE_CHECKING=YES.',
     evaluate(ctx) {
       const m = findFirstMatch(
         ctx.entries,
         /\b(?:TLS_CLIENT_AUTHENTICATION|SSL_CLIENT_AUTHENTICATION)\s*=\s*FALSE\b/i
       );
       if (m) return m;
-      if (['19c', '21c', '23ai'].includes(ctx.version) && ctx.listenerEntries.length > 0) {
+      if (['19c', '21c', '23ai', '26ai'].includes(ctx.version) && ctx.listenerEntries.length > 0) {
         for (const e of ctx.listenerEntries) {
           if (
             /PROTOCOL\s*=\s*TCP\b/i.test(e.clean) &&
@@ -1127,7 +1246,7 @@ export const AUDIT_RULES = Object.freeze([
             return {
               file: e.path,
               line: 1,
-              evidence: `Oracle ${ctx.version} listener exposes non-mTLS Oracle Net endpoint (CVE-2026-71100 exposure)`,
+              evidence: `Oracle ${ctx.version} listener exposes non-mTLS Oracle Net endpoint (CVE-2026-71100 CVSS 5.3 exposure)`,
             };
           }
         }
@@ -2246,15 +2365,15 @@ export const AUDIT_RULES = Object.freeze([
 
   defineRule({
     id: 'ORCL-EMR-006',
-    title: 'CVE-2025-9230 (OpenSSL < 3.5) or CVE-2025-12383 (FPP) Exposure Detected',
+    title: 'CVE-2025-9230 (OpenSSL < 3.5) or Exposed FPP/RHP Management Endpoint Detected',
     category: 'EMERGENCY-PAC',
     severity: 'MEDIUM',
-    cves: ['CVE-2025-9230', 'CVE-2025-12383'],
+    cves: ['CVE-2025-9230'],
     frameworks: ['EU-NIS2', 'EU-DORA', 'DISA-STIG-ORACLE'],
     description:
-      'Detected legacy OpenSSL 1.1.x / 3.0.x–3.4.x bundled version vulnerable to CVE-2025-9230 or exposed Oracle Fleet Patching and Provisioning (FPP) service vulnerable to CVE-2025-12383.',
+      'Detected legacy OpenSSL 1.1.x / 3.0.x–3.4.x bundled version vulnerable to CVE-2025-9230 or publicly exposed Oracle Fleet Patching and Provisioning (FPP) management listener.',
     remediation:
-      'Patch Oracle Home / Grid Infrastructure to RU >= 19.32 / 26.0 (OpenSSL 3.5+ PQC) and restrict FPP/RHP listeners to isolated mTLS admin VLANs.',
+      'Patch Oracle Home / Grid Infrastructure to RU >= 19.33 / 23.26.4 (OpenSSL 3.5+ PQC) and restrict FPP/RHP listeners to isolated mTLS admin VLANs.',
     evaluate(ctx) {
       return findFirstMatch(
         ctx.entries,

@@ -1,4 +1,4 @@
-# `@syzygy-pqc/oracle-hardening` v3.0.0
+# `@syzygy-pqc/oracle-hardening` v3.1.0
 
 <!-- SYZYGY_W87_BADGES_START -->
 [![npm version](https://img.shields.io/npm/v/%40syzygy-pqc%2Foracle-hardening?color=06b6d4&label=npm)](https://www.npmjs.com/package/@syzygy-pqc/oracle-hardening)
@@ -7,10 +7,10 @@
 [![Commercial Pro & x402](https://img.shields.io/badge/SYZYGY%20Pro%20%26%20x402-syzygy--pqc.eu-8b5cf6.svg)](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo)
 <!-- SYZYGY_W87_BADGES_END -->
 
-**Zero-Dependency Post-Quantum, Multi-Cloud & AI Oracle Database (`11g`–`26ai`) Security CLI, Live Wire Prober, 5-Tier Privilege Attack-Path Min-Cut Solver, Cross-Topology Parity & Residency Firewall, AWS RDS Custom 2027 Migration Compiler, ZDLRA DORA Clean-Room Prover, SARIF 2.1.0 & CycloneDX 1.6 DB-CBOM Engine.**
+**Zero-Dependency Post-Quantum, Multi-Cloud & AI Oracle Database (`11g`–`26ai`) Security CLI, Live Wire Prober, 5-Tier Privilege Attack-Path Min-Cut Solver, Cross-Topology Parity & Residency Firewall, AWS RDS Custom 2027 Migration Compiler, ZDLRA DORA Clean-Room Prover, SARIF 2.1.0 & Strict CycloneDX 1.6 DB-CBOM Engine.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
-[![Node.js >= 18](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org/)
+[![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-success.svg)](./package.json)
 [![Rules: 179](https://img.shields.io/badge/rules-179-blue.svg)](#17-canonical-cli-subcommands)
 [![Topologies: 20](https://img.shields.io/badge/topologies-20-teal.svg)](#7-version-x-20-topology-capability--safety-matrix)
@@ -19,24 +19,24 @@
 
 ---
 
-## What's New in v3.0.0
+## What's New in v3.1.0
 
-- **7 Versions × 20 Production Topologies (140 `TOPO-GUARD` cells):** Added `globally-distributed-raft`, `true-cache`, `goldengate-xstream`, `exadb-cc-opctl`, `zdlra-cyber-vault`, `cman-dmz-proxy`, `iceberg-vector-lakehouse`, and `oci-basedb-ocvs-ec2` alongside all 12 v2.0 topologies.
-- **179 Deterministic Rules across 12 Categories** (`69` v2.0 `ORCL-*` + `110` v3.0 rules: `PQC-HNDL-*`, `WIRE-*`, `EZTLS-*`, `XDB-*`, `WALLET-*`, `TRUST-*`, `CMAN-*`, `PATH-*`, `CBAC-*`, `DEEPSEC-*`, `VEC-*`, `GRAPHRAG-*`, `ICEBERG-*`, `SQLFW-*`, `MLE-*`, `SIDECHAN-*`, `TOPO-*`, `PARITY-*`, `GROVER-*`, `FENCE-*`, `ZDLRA-*`, `RDS27-*`, `CTRL-*`, `BLAST-*`).
-- **16 First-Class Tracked Oracle CVEs (Dec 2026 CSPU Ready):** Tracks `CVE-2026-127506` (CVSS **9.9** Oracle Text over Oracle Net), `CVE-2026-127507` (CVSS **9.8** *Oracle24Shell* XDB pre-auth RCE), `CVE-2026-75803` (**9.8** RDBMS OpenSSL), `CVE-2026-101521` (**9.8** APEX), `CVE-2026-127505` (**9.1** ADBS Docker Image), `CVE-2026-91403` (**9.1** eMudhra Intermediate CA), `CVE-2026-114820` (**8.1** eMudhra Root CA), `CVE-2026-114857` (**8.8** ORDS), `CVE-2026-91517` (**8.0** EM GoldenGate Pack), `CVE-2026-101452` / `CVE-2026-101478` (**7.8** AHF/TFA), `CVE-2026-2332` (**7.5** GoldenGate Jetty), plus `CVE-2026-71100`, `CVE-2025-12383`, `CVE-2025-9230`, and `CVE-2012-1675`.
-- **14 Global Compliance Frameworks:** Added `CIS-ORACLE-26AI-1.0.0`, `OWASP-LLM09-2026`, `OWASP-AGENTIC-2026`, and `EU-CRA-2027` to the 10 v2.0 frameworks.
-- **Triple-Mode Architecture:** Offline Static / Snapshot Auditing + Live Non-Destructive Wire Prober (`probe` — raw RFC 8446 empty-`key_share` ML-KEM HRR, 2-segment MSS blackhole, `ezTLS`, safe `(SESSION=RAW)` XDB & ORDS/APEX/MCP) + Cross-Topology Parity / Sovereign Residency Fencing (`parity`).
+- **7 Versions × 20 Production Topologies (140 `TOPO-GUARD` cells):** Covers `globally-distributed-raft`, `true-cache`, `goldengate-xstream`, `exadb-cc-opctl`, `zdlra-cyber-vault`, `cman-dmz-proxy`, `iceberg-vector-lakehouse`, and `oci-basedb-ocvs-ec2` alongside all 12 core topologies.
+- **179 Deterministic Rules across 12 Categories** (`69` `ORCL-*` + `110` pillar rules: `PQC-HNDL-*`, `WIRE-*`, `EZTLS-*`, `XDB-*`, `WALLET-*`, `TRUST-*`, `CMAN-*`, `PATH-*`, `CBAC-*`, `DEEPSEC-*`, `VEC-*`, `GRAPHRAG-*`, `ICEBERG-*`, `SQLFW-*`, `MLE-*`, `SIDECHAN-*`, `TOPO-*`, `PARITY-*`, `GROVER-*`, `FENCE-*`, `ZDLRA-*`, `RDS27-*`, `CTRL-*`, `BLAST-*`), hardened with SQL string-literal masking & extensionless/pfile `#` comment stripping.
+- **15 Verified First-Class Oracle CVEs (Dec 2026 CSPU Ready):** Tracks `CVE-2026-127506` (CVSS **9.9** Oracle Text over Oracle Net), `CVE-2026-127507` (CVSS **9.8** *Oracle24Shell* XDB pre-auth RCE on `<=19.32`/`<=21.24`/`<=23.26.3`, patched in Oct 2026 RUs `19.33`/`23.26.4` + Dec 2026 CSPU for `21.24`), `CVE-2026-101521` (**9.8** APEX), `CVE-2026-75803` (**9.1** OpenSSL ChaCha20-Poly1305/AES-OCB), `CVE-2026-127505` (**9.1** ADBS Docker Image), `CVE-2026-91403` (**9.1** eMudhra Intermediate CA), `CVE-2026-114820` (**8.1** eMudhra Root CA), `CVE-2026-114857` (**8.8** ORDS), `CVE-2026-91517` (**8.0** EM GoldenGate Pack, companion Apache Commons `CVE-2026-45205` **5.3**), `CVE-2026-101452` / `CVE-2026-101478` (**7.8** AHF/TFA), `CVE-2026-2332` (**7.5** GoldenGate Jetty), `CVE-2025-9230` (**7.4** OpenSSL), `CVE-2012-1675` (**7.5** TNS Poisoning), and `CVE-2026-71100` (**5.3 MEDIUM** RDBMS/Oracle Net).
+- **14 Global Compliance Frameworks:** `CIS-ORACLE-19C-2.0.0`, `CIS-ORACLE-26AI-1.0.0`, `CIS-OCI-3.1.0`, `DISA-STIG-ORACLE`, `NSA-CNSA-2.0`, `EU-DORA`, `EU-NIS2`, `EU-CRA-2027`, `GDPR-ART-32`, `OWASP-LLM09-2026`, `OWASP-AGENTIC-2026`, `PCI-DSS-4.0`, `HIPAA`, and `SOX`.
+- **Hardened Dual-PQC Merkle Receipts & Strict CycloneDX 1.6 DB-CBOM:** Exact 4-plane Mosca HNDL deficit (`maxDeltaYears` & earliest `firstBreakYear`), strict `bom-1.6.schema.json` root compliance (`metadata.properties` & `bom-ref` algorithm pointers), separate OPSEC-safe `merklePrivateState`, authenticated signature algorithms in signed header (blocking algorithm downgrades), persistent key support, and cryptographic plaintext evidence digest verification.
 - **Enterprise-Safe Defaults & Zero Destructive DDL:** Official Oracle `TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem)` / `(ml-kem)` category tokens, `V$ENCRYPTION_WALLET` gated OFF by default (prevents auto-opening closed external keystores), `CIPHERMODE` gated strictly to `>=23ai`, single-region AWS KMS default (`multi_region = false`), and zero `DROP TABLE` / `TRUNCATE TABLE` / broad `DELETE` statements anywhere.
 
 ---
 
 ## 17 Canonical CLI Subcommands
 
-Requires **Node.js >= 18** (`"dependencies": {}`, 100% Apache-2.0 free forever).
+Requires **Node.js >= 22** (`"dependencies": {}`, 100% Apache-2.0 free forever).
 
 ```bash
 # Install globally (or run directly via node)
-yarn global add @syzygy-pqc/oracle-hardening@3.0.0
+yarn global add @syzygy-pqc/oracle-hardening@3.1.0
 
 # --- Core Audit, Generation & Reporting (7) ---
 syzygy-oracle-hardening audit ./oracle-configs --version 26ai --format sarif --out report.sarif --fail-on critical
@@ -47,12 +47,12 @@ syzygy-oracle-hardening emergency --version 26ai --topology zdlra-cyber-vault --
 syzygy-oracle-hardening collect-sql --version 26ai --topology oci-autonomous --out ./collector_v3.sql
 syzygy-oracle-hardening list-rules
 
-# --- v3.0 Pillar Engines (10) ---
+# --- v3.x Pillar Engines (10) ---
 syzygy-oracle-hardening probe db.internal:2484 --tls-pqc --mtu --tns --xdb-safe --service FREE
 syzygy-oracle-hardening airbag --legacy-version 11g --mode cman --target-host db11g.internal --out ./cman-bridge
 syzygy-oracle-hardening trust-scan /u01/app/oracle/product/19c/jdk/jre/lib/security/cacerts
-syzygy-oracle-hardening receipt sign ./audit.json --out ./receipt.json --pub-out ./pubkey.json
-syzygy-oracle-hardening receipt disclose ./receipt.json --rules XDB-001,TRUST-001 --redact-evidence --out ./proof.json
+syzygy-oracle-hardening receipt sign ./audit.json --out ./receipt.json --merkle-out ./receipt.merkle.private.json --pub-out ./pubkey.json
+syzygy-oracle-hardening receipt disclose ./receipt.json --merkle ./receipt.merkle.private.json --rules XDB-001,TRUST-001 --redact-evidence --out ./proof.json
 syzygy-oracle-hardening receipt verify-disclosure ./proof.json --pubkey ./pubkey.json
 syzygy-oracle-hardening attack-path ./snapshot.json --max-k 5 --format mermaid --emit-sql ./mincut.sql
 syzygy-oracle-hardening ai-shield ./snapshot.json --module all --experimental-policy-sat
@@ -108,7 +108,7 @@ This CLI is **€0 Forever (Apache-2.0)** for local and CI/CD verification. Need
 | Tier | Deployment & Capabilities | Pricing | Action |
 | :--- | :--- | :--- | :--- |
 | **Apache-2.0 Open-Core** | Local CLI, GitHub Actions, SARIF / CycloneDX CBOM | **€0 Forever** | `yarn add @syzygy-pqc/oracle-hardening` |
-| **Pro Starter (Self-Serve Card / SEPA)** | 14-day business-email trial or instant `.syzygy-lic.json` ML-DSA-87 license (`--license`) | **From €399/mo** | [Start Pro / 14d Trial](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |
+| **Pro Starter (Self-Serve Card / SEPA)** | 14-day business-email trial or instant `.syzygy-lic.json` ML-DSA-87 license (`--license`) | **From €299/mo** | [Start Pro / 14d Trial](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |
 | **Enterprise Suite (`SYZ-ORACLE-SHIELD Fleet`)** | Multi-cluster SLA, DORA Art. 28 exit escrow, PEPPOL BIS 3.0 PO / SEPA Instant (-1% rebate) | **Fixed-Firm Commercial** | [Commercial Deal-Room](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |
 | **Autonomous `x402` v2 API** | Pay-per-call Base Mainnet EURC/USDC or prepaid credits (`POST /api/x402/invoke/oracle-cbom-audit`) | **Micro-metered** | [`oracle-cbom-audit`](https://syzygy-pqc.eu/api/x402/invoke/oracle-cbom-audit) |
 

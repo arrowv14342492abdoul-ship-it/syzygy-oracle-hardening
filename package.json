@@ -1,7 +1,7 @@
 {
   "name": "@syzygy-pqc/oracle-hardening",
-  "version": "3.0.0",
-  "description": "Zero-dependency Post-Quantum & Multi-Cloud Oracle Database (11g–26ai) security engine covering 20 topologies, 179 deterministic rules, 16 CVEs (incl. Dec 2026 CSPU CVE-2026-127506 9.9 & Oracle24Shell CVE-2026-127507 9.8), 14 compliance frameworks, live RFC 8446 ML-KEM/ezTLS/XDB wire probing, 5-tier attack-path Min-Cut & CBAC solver, AI Vector/DeepSec/MCP/MLE shield, cross-topology parity & sovereign residency fencing, AWS RDS Custom 2027 migration compiler, ZDLRA DORA clean-room verification, Dual-PQC Merkle selective-disclosure receipts, SARIF 2.1.0 & CycloneDX 1.6 DB-CBOM.",
+  "version": "3.1.0",
+  "description": "Zero-dependency Post-Quantum & Multi-Cloud Oracle Database (11g–26ai) security engine covering 20 topologies, 179 deterministic rules, 15 verified CVEs (incl. Dec 2026 CSPU CVE-2026-127506 9.9 & Oracle24Shell CVE-2026-127507 9.8), 14 compliance frameworks, live RFC 8446 ML-KEM/ezTLS/XDB wire probing, 5-tier attack-path Min-Cut & CBAC solver, AI Vector/DeepSec/MCP/MLE shield, cross-topology parity & sovereign residency fencing, AWS RDS Custom 2027 migration compiler, ZDLRA DORA clean-room verification, Dual-PQC Merkle selective-disclosure receipts, SARIF 2.1.0 & strict CycloneDX 1.6 DB-CBOM.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)",
@@ -30,7 +30,7 @@
     "NOTICE"
   ],
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.0.0"
   },
   "keywords": [
     "oracle",

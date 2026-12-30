@@ -77,6 +77,27 @@ function normalizeReportResult(result = {}) {
 }
 
 /**
+ * Extract accurate Mosca HNDL deficit and earliest exposed plane break year.
+ */
+function resolveMoscaDisplayMetrics(mosca = {}) {
+  const deficitYears =
+    typeof mosca.maxDeltaYears === 'number' && Number.isFinite(mosca.maxDeltaYears)
+      ? mosca.maxDeltaYears
+      : 0;
+  const planeBreakYears = Object.values(mosca.planes || {})
+    .map((p) => (p && typeof p.firstBreakYear === 'number' && Number.isFinite(p.firstBreakYear) ? p.firstBreakYear : null))
+    .filter((y) => y !== null);
+  const firstBreakYear =
+    typeof mosca.firstBreakYear === 'number' && Number.isFinite(mosca.firstBreakYear)
+      ? mosca.firstBreakYear
+      : planeBreakYears.length > 0
+        ? Math.min(...planeBreakYears)
+        : null;
+  const signedDelta = deficitYears > 0 ? `+${deficitYears}y` : `${deficitYears}y`;
+  return { deficitYears, signedDelta, firstBreakYear };
+}
+
+/**
  * Format an audit or v3 subcommand result as a crisp plain-text CLI report.
  * @param {object} result
  * @returns {string}
@@ -84,6 +105,7 @@ function normalizeReportResult(result = {}) {
 export function formatTextReport(result) {
   const { target, summary, pqcHndlRadar, findings } = normalizeReportResult(result);
   const mosca = computeMoscaHndlScore(result);
+  const moscaMetrics = resolveMoscaDisplayMetrics(mosca);
   const lines = [
     `================================================================================`,
     `SYZYGY ORACLE HARDENING AUDIT REPORT (${PACKAGE_NAME} v${PACKAGE_VERSION})`,
@@ -95,7 +117,7 @@ export function formatTextReport(result) {
     `Rules Evaluated   : ${summary.totalRulesEvaluated} (Passed: ${summary.passedCount} | Findings: ${summary.findingsCount})`,
     `Hardening Score   : ${summary.hardeningScore}/100`,
     `PQC Readiness     : ${summary.pqcReadinessScore}/100 (HNDL Risk: ${summary.hndlRiskLevel})`,
-    `Mosca HNDL Deficit: Delta=${mosca.overallDeficitYears ?? mosca.deficitYears ?? 0}y (Overall: ${mosca.overallRisk || 'LOW'} · Cutover: ${mosca.mandatoryCutoverDate || 'N/A'})`,
+    `Mosca HNDL Deficit: Delta=${moscaMetrics.signedDelta} (Overall: ${mosca.overallRisk || 'LOW'} · First Break: ${moscaMetrics.firstBreakYear ?? 'N/A'} · Cutover: ${mosca.mandatoryCutoverDate || 'N/A'})`,
     `Severity Breakdown: CRITICAL=${summary.bySeverity.CRITICAL || 0} HIGH=${summary.bySeverity.HIGH || 0} MEDIUM=${summary.bySeverity.MEDIUM || 0} LOW=${summary.bySeverity.LOW || 0}`,
     `CVEs Flagged      : ${summary.cvesFlagged.length > 0 ? summary.cvesFlagged.join(', ') : 'None'}`,
     `Frameworks        : ${summary.frameworksImpacted.length > 0 ? summary.frameworksImpacted.join(', ') : 'All Evaluated Controls Passing'}`,
@@ -152,10 +174,11 @@ export function formatTextReport(result) {
 export function formatMarkdownReport(result) {
   const { target, summary, pqcHndlRadar, findings } = normalizeReportResult(result);
   const mosca = computeMoscaHndlScore(result);
+  const moscaMetrics = resolveMoscaDisplayMetrics(mosca);
   const lines = [
     `# Syzygy Oracle Hardening & PQC Audit Report (v${PACKAGE_VERSION})`,
     ``,
-    `> **Scanner:** \`${PACKAGE_NAME} v${PACKAGE_VERSION}\` (Zero-Dependency Apache-2.0 · 179 Rules · 20 Topologies · 16 CVEs · 14 Frameworks)  `,
+    `> **Scanner:** \`${PACKAGE_NAME} v${PACKAGE_VERSION}\` (Zero-Dependency Apache-2.0 · 179 Rules · 20 Topologies · 15 Verified CVEs · 14 Frameworks)  `,
     `> **Target:** \`${target.version || 'auto'}\` on \`${target.topology || target.source || 'auto'}\` (PQC Mode: \`${target.pqcMode || 'hybrid'}\`)  `,
     `> **Files Scanned:** ${target.filesScanned ?? 1} | **Rules Evaluated:** ${summary.totalRulesEvaluated}`,
     ``,
@@ -165,7 +188,7 @@ export function formatMarkdownReport(result) {
     `| :--- | :--- |`,
     `| **Hardening Score** | **${summary.hardeningScore} / 100** |`,
     `| **PQC Readiness Score** | **${summary.pqcReadinessScore} / 100** |`,
-    `| **HNDL Quantum Risk** | \`${summary.hndlRiskLevel}\` (Mosca Overall: \`${mosca.overallRisk || 'LOW'}\`, Deficit: \`${mosca.overallDeficitYears ?? mosca.deficitYears ?? 0}y\`) |`,
+    `| **HNDL Quantum Risk** | \`${summary.hndlRiskLevel}\` (Mosca Overall: \`${mosca.overallRisk || 'LOW'}\`, Deficit: \`${moscaMetrics.signedDelta}\`, First Break: \`${moscaMetrics.firstBreakYear ?? 'N/A'}\`) |`,
     `| **Findings** | CRITICAL: **${summary.bySeverity.CRITICAL || 0}** · HIGH: **${summary.bySeverity.HIGH || 0}** · MEDIUM: **${summary.bySeverity.MEDIUM || 0}** · LOW: **${summary.bySeverity.LOW || 0}** |`,
     `| **CVEs Flagged** | ${summary.cvesFlagged.length > 0 ? summary.cvesFlagged.map((c) => `\`${c}\``).join(', ') : 'None'} |`,
     ``,
@@ -271,9 +294,12 @@ export function formatSarif210(result) {
       codeFlows.push(...pathCodeFlows);
     }
 
+    // SARIF 2.1.0 §3.27.5: only emit ruleIndex when ruleId exists in driver.rules (never default to 0)
+    const knownRuleIndex = ruleIndexMap.has(f.ruleId) ? ruleIndexMap.get(f.ruleId) : undefined;
+
     return {
       ruleId: f.ruleId,
-      ruleIndex: ruleIndexMap.get(f.ruleId) ?? 0,
+      ...(knownRuleIndex !== undefined ? { ruleIndex: knownRuleIndex } : {}),
       level,
       message: {
         text: `${f.title}. Evidence: ${f.evidence}. Remediation: ${f.remediation}`,
@@ -331,8 +357,9 @@ export function formatSarif210(result) {
 }
 
 /**
- * Format an audit result as a valid CycloneDX 1.6 Cryptographic Bill of Materials (DB-CBOM)
- * with complete cryptoProperties and embedded 4-plane Mosca HNDL calculus from pqcReceipt.mjs.
+ * Format an audit result as a strict CycloneDX 1.6 Cryptographic Bill of Materials (DB-CBOM)
+ * compliant with `bom-1.6.schema.json` (zero non-schema root properties; valid `bom-ref` algorithm
+ * links on protocol cipherSuites; complete 4-plane Mosca HNDL & audit scores in `metadata.component.properties`).
  * @param {object} result
  * @param {{ shelfLifeYears?: number, crqcHorizonYear?: number }} [options]
  * @returns {object}
@@ -341,19 +368,64 @@ export function formatCycloneDx16Cbom(result, options = {}) {
   const { target, summary, pqcHndlRadar, timestamp } = normalizeReportResult(result);
   const detected = pqcHndlRadar?.detectedAlgorithms || [];
   const mosca = computeMoscaHndlScore(result, options);
+  const moscaMetrics = resolveMoscaDisplayMetrics(mosca);
   let quantumVulnerableCount = 0;
   let pqcReadyCount = 0;
 
-  const components = detected.map((asset, idx) => {
+  // Pre-assign stable bom-refs so protocol cipherSuites can reference real algorithm bom-refs
+  const assetRefs = detected.map((asset, idx) => ({
+    asset,
+    bomRef: `crypto-asset-${idx + 1}-${String(asset.name || 'asset').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+  }));
+  const algoRefByNormalizedName = new Map();
+  for (const { asset, bomRef } of assetRefs) {
+    if ((asset.assetType || 'algorithm') === 'algorithm') {
+      algoRefByNormalizedName.set(String(asset.name || '').toLowerCase(), bomRef);
+    }
+  }
+
+  const extraAlgorithmComponents = [];
+  const resolveCipherSuiteAlgorithmRefs = (cipherSuiteName) => {
+    const lower = String(cipherSuiteName || '').toLowerCase();
+    const matchedRefs = [];
+    for (const [algoName, ref] of algoRefByNormalizedName.entries()) {
+      if (algoName && (lower.includes(algoName) || algoName.includes(lower))) {
+        matchedRefs.push(ref);
+      }
+    }
+    if (matchedRefs.length > 0) return matchedRefs;
+    const synthesizedRef = `crypto-algo-suite-${lower.replace(/[^a-z0-9]+/g, '-')}`;
+    if (!algoRefByNormalizedName.has(lower)) {
+      algoRefByNormalizedName.set(lower, synthesizedRef);
+      const isAes256 = /aes_256|aes256|chacha20/i.test(lower);
+      extraAlgorithmComponents.push({
+        type: 'cryptographic-asset',
+        'bom-ref': synthesizedRef,
+        name: String(cipherSuiteName),
+        cryptoProperties: {
+          assetType: 'algorithm',
+          algorithmProperties: {
+            primitive: /gcm|poly1305/i.test(lower) ? 'ae' : 'block-cipher',
+            parameterSetIdentifier: isAes256 ? '256' : '128',
+            cryptoFunctions: ['encrypt', 'decrypt', 'tag'],
+            classicalSecurityLevel: isAes256 ? 256 : 128,
+            nistQuantumSecurityLevel: isAes256 ? 5 : 1,
+          },
+        },
+      });
+    }
+    return [synthesizedRef];
+  };
+
+  const components = assetRefs.map(({ asset, bomRef }) => {
     if (asset.quantumSafe) pqcReadyCount += 1;
     else quantumVulnerableCount += 1;
 
-    const bomRef = `crypto-asset-${idx + 1}-${asset.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     const cryptoProperties = {
       assetType: asset.assetType || 'algorithm',
     };
 
-    if (asset.assetType === 'algorithm') {
+    if ((asset.assetType || 'algorithm') === 'algorithm') {
       cryptoProperties.algorithmProperties = {
         primitive: asset.primitive || 'other',
         parameterSetIdentifier: String(asset.parameterSetIdentifier || ''),
@@ -371,7 +443,7 @@ export function formatCycloneDx16Cbom(result, options = {}) {
         version: asset.protocolVersion || '1.3',
         cipherSuites: (asset.cipherSuites || []).map((cs) => ({
           name: cs,
-          algorithms: [cs],
+          algorithms: resolveCipherSuiteAlgorithmRefs(cs),
         })),
       };
     } else if (asset.assetType === 'related-crypto-material') {
@@ -404,6 +476,8 @@ export function formatCycloneDx16Cbom(result, options = {}) {
     };
   });
 
+  const allComponents = [...components, ...extraAlgorithmComponents];
+
   const vulnerabilities = (summary.cvesFlagged || []).map((cveId) => {
     const info = ORACLE_CVE_REGISTRY[cveId];
     return {
@@ -424,12 +498,23 @@ export function formatCycloneDx16Cbom(result, options = {}) {
     };
   });
 
-  const moscaProperties = [
+  const auditAndMoscaProperties = [
+    { name: 'syzygy:audit:hardeningScore', value: String(summary.hardeningScore ?? 100) },
+    { name: 'syzygy:audit:quantumReadinessScore', value: String(summary.pqcReadinessScore ?? 100) },
+    { name: 'syzygy:audit:hndlRiskLevel', value: String(summary.hndlRiskLevel || 'LOW') },
+    { name: 'syzygy:audit:quantumVulnerableCount', value: String(quantumVulnerableCount) },
+    { name: 'syzygy:audit:pqcReadyCount', value: String(pqcReadyCount) },
+    { name: 'syzygy:audit:findingsCount', value: String(summary.findingsCount ?? 0) },
     { name: 'syzygy:mosca:overallRisk', value: String(mosca.overallRisk || 'LOW') },
-    { name: 'syzygy:mosca:deficitYears', value: String(mosca.overallDeficitYears ?? mosca.deficitYears ?? 0) },
-    { name: 'syzygy:mosca:firstBreakYear', value: String(mosca.firstBreakYear || 'N/A') },
+    { name: 'syzygy:mosca:deficitYears', value: String(moscaMetrics.deficitYears) },
+    { name: 'syzygy:mosca:maxDeltaYears', value: String(moscaMetrics.deficitYears) },
+    { name: 'syzygy:mosca:firstBreakYear', value: moscaMetrics.firstBreakYear !== null ? String(moscaMetrics.firstBreakYear) : 'N/A' },
     { name: 'syzygy:mosca:mandatoryCutoverDate', value: String(mosca.mandatoryCutoverDate || 'N/A') },
     { name: 'syzygy:mosca:planesEvaluated', value: 'wire,pkiAuth,tdeLive,backupArchive' },
+    { name: 'syzygy:mosca:wireStatus', value: String(mosca.planes?.wire?.status || 'PROTECTED') },
+    { name: 'syzygy:mosca:pkiAuthStatus', value: String(mosca.planes?.pkiAuth?.status || 'PROTECTED') },
+    { name: 'syzygy:mosca:tdeLiveStatus', value: String(mosca.planes?.tdeLive?.status || 'PROTECTED') },
+    { name: 'syzygy:mosca:backupArchiveStatus', value: String(mosca.planes?.backupArchive?.status || 'PROTECTED') },
   ];
 
   return {
@@ -462,22 +547,12 @@ export function formatCycloneDx16Cbom(result, options = {}) {
           { name: 'syzygy:pqcMode', value: String(target.pqcMode || 'hybrid') },
           { name: 'syzygy:filesScanned', value: String(target.filesScanned ?? 0) },
           { name: 'syzygy:ruleCount', value: String(AUDIT_RULES.length) },
-          ...moscaProperties,
+          ...auditAndMoscaProperties,
         ],
       },
+      properties: auditAndMoscaProperties,
     },
-    components,
+    components: allComponents,
     ...(vulnerabilities.length > 0 ? { vulnerabilities } : {}),
-    syzygyAuditSummary: {
-      targetVersion: target.version,
-      targetTopology: target.topology,
-      hardeningScore: summary.hardeningScore ?? 100,
-      quantumReadinessScore: summary.pqcReadinessScore ?? 100,
-      hndlRiskLevel: summary.hndlRiskLevel || 'LOW',
-      moscaHndl: mosca,
-      quantumVulnerableCount,
-      pqcReadyCount,
-      findingsCount: summary.findingsCount ?? 0,
-    },
   };
 }

@@ -1,16 +1,16 @@
 /**
  * @fileoverview Canonical Oracle Database version capability matrix (11g–26ai),
- * 20-topology production deployment TOPO-GUARD constraint registry, 16-CVE late-2026
- * Oracle security registry, 14 global regulatory/compliance framework definitions,
- * 12 rule categories, and canonical v3.0 JSON URI envelope builder.
+ * 20-topology production deployment TOPO-GUARD constraint registry, 15-CVE late-2026
+ * verified Oracle security registry, 14 global regulatory/compliance framework definitions,
+ * 12 rule categories, and canonical v3.1 JSON URI envelope builder.
  *
- * Zero external dependencies — pure Node.js (>=18) ESM.
+ * Zero external dependencies — pure Node.js (>=22) ESM.
  * Copyright 2026 Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity).
  * Licensed under the Apache License, Version 2.0.
  */
 
 export const PACKAGE_NAME = '@syzygy-pqc/oracle-hardening';
-export const PACKAGE_VERSION = '3.0.0';
+export const PACKAGE_VERSION = '3.1.0';
 export const PACKAGE_AUTHOR =
   'Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)';
 
@@ -168,7 +168,7 @@ export const ORACLE_VERSIONS = Object.freeze({
     auditMode: 'UNIFIED',
     tdeCipherDefault: 'AES256',
     pqcMitigationStrategy:
-      'Apply RU 19.33 + Dec 15 2026 CSPU overlay (fixes CVE-2026-127506 9.9 & CVE-2026-127507 9.8), switch crypto_provider off legacy MES, migrate pre-19.22 3DES wallets to AES PBES2, enforce WALLET_ROOT, TLS_VERSION=1.3, TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem), TLS_AES_256_GCM_SHA384, and AES256 TDE.',
+      'Apply RU 19.33 (already fixes CVE-2026-127507 Oracle24Shell 9.8) + Dec 15 2026 CSPU overlay (fixes CVE-2026-127506 9.9), switch crypto_provider off legacy MES, migrate pre-19.22 3DES wallets to AES PBES2, enforce WALLET_ROOT, TLS_VERSION=1.3, TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem), TLS_AES_256_GCM_SHA384, and AES256 TDE.',
   }),
   '21c': Object.freeze({
     id: '21c',
@@ -198,7 +198,7 @@ export const ORACLE_VERSIONS = Object.freeze({
     auditMode: 'UNIFIED',
     tdeCipherDefault: 'AES256',
     pqcMitigationStrategy:
-      'Apply 21.24 + Dec 15 2026 CSPU overlay, terminate ML-KEM-1024 via LEGACY-AIRBAG CMAN 26ai bridge, leverage SHA2_512 Blockchain Tables, and upgrade to 26ai (23.26.4+Dec2026CSPU).',
+      'Apply 21.24 + Dec 15 2026 CSPU overlay (fixes CVE-2026-127506 9.9 & CVE-2026-127507 9.8 on 21.24), terminate ML-KEM-1024 via LEGACY-AIRBAG CMAN 26ai bridge, leverage SHA2_512 Blockchain Tables, and upgrade to 26ai (23.26.4+Dec2026CSPU).',
   }),
   '23ai': Object.freeze({
     id: '23ai',
@@ -228,7 +228,7 @@ export const ORACLE_VERSIONS = Object.freeze({
     auditMode: 'UNIFIED',
     tdeCipherDefault: 'AES-256-XTS',
     pqcMitigationStrategy:
-      'Apply RU 23.26.4 + Dec 15 2026 CSPU overlay (clears CVE-2026-127506 9.9 & CVE-2026-127507 9.8), enforce TLS_VERSION=1.3 & TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem), Deep Data Security, DBMS_SQL_FIREWALL allow-list blocking, and AI-VECTOR-SHIELD.',
+      'Apply RU 23.26.4 (already fixes CVE-2026-127507 Oracle24Shell 9.8) + Dec 15 2026 CSPU overlay (clears CVE-2026-127506 9.9 & CVE-2026-127508 7.1), enforce TLS_VERSION=1.3 & TLS_KEY_EXCHANGE_GROUPS=(hybrid,ml-kem), Deep Data Security, DBMS_SQL_FIREWALL allow-list blocking, and AI-VECTOR-SHIELD.',
   }),
   '26ai': Object.freeze({
     id: '26ai',
@@ -654,23 +654,25 @@ export const DEPLOYMENT_TOPOLOGIES = Object.freeze({
 });
 
 /**
- * Canonical 16 first-class Oracle Database & Ecosystem CVE Registry
- * (5 preserved v2.0 CVEs + 11 late-2026 verified CVEs, plus nested companion CVEs).
+ * Canonical 15 first-class Oracle Database & Ecosystem CVE Registry
+ * (4 verified baseline CVEs + 11 late-2026 verified CVEs, plus nested companion CVEs).
+ * Note: Third-party Eclipse Jersey CVE-2025-12383 (Oracle VEX: vulnerable_code_not_in_execute_path)
+ * was removed in v3.1.0 to eliminate misattribution to Oracle FPP/Grid Infrastructure.
  */
 export const ORACLE_CVE_REGISTRY = Object.freeze({
-  // --- 5 Preserved v2.0 CVEs ---
+  // --- 4 Verified Baseline CVEs ---
   'CVE-2026-71100': Object.freeze({
     id: 'CVE-2026-71100',
-    published: '2026-08',
-    cvss: 7.5,
-    severity: 'CRITICAL',
-    component: 'Oracle Net Services (Listener / TNS Protocol)',
-    affectedVersions: ['19c', '21c', '23ai'],
+    published: '2026-08-18',
+    cvss: 5.3,
+    severity: 'MEDIUM',
+    component: 'Oracle Database Server — RDBMS (via Oracle Net)',
+    affectedVersions: ['19c', '21c', '23ai', '26ai'],
     companionCves: [],
     summary:
-      'Unauthenticated Oracle Net Services information disclosure and session/metadata exposure over unencrypted or non-mTLS TNS endpoints.',
+      'Unauthenticated improper access control / information disclosure in the RDBMS component over Oracle Net affecting 19.3–19.32, 21.3–21.23, and 23.4.0–23.26.3 (Aug 2026 CSPU).',
     remediation:
-      'Apply Oracle RU >= 19.33+Dec2026CSPU / 23.26.4+Dec2026CSPU, disable plaintext TCP port 1521, enforce TCPS TLS 1.3 with TLS_CLIENT_AUTHENTICATION=TRUE, TCP.VALIDNODE_CHECKING=YES, and SEC_RETURN_SERVER_RELEASE_BANNER=FALSE.',
+      'Apply Oracle RU >= 19.33 / 21.24 / 23.26.4 (+ Dec 2026 CSPU overlay), disable plaintext TCP port 1521, enforce TCPS TLS 1.3 with TLS_CLIENT_AUTHENTICATION=TRUE, TCP.VALIDNODE_CHECKING=YES, and SEC_RETURN_SERVER_RELEASE_BANNER=FALSE.',
   }),
   'CVE-2026-114857': Object.freeze({
     id: 'CVE-2026-114857',
@@ -697,19 +699,6 @@ export const ORACLE_CVE_REGISTRY = Object.freeze({
       'OpenSSL out-of-bounds read/write in password-based CMS/PKCS encryption affecting unpatched Oracle TLS/wallet distributions.',
     remediation:
       'Upgrade to Oracle RU containing OpenSSL 3.5+ PQC-hardened libraries (19.33+Dec2026CSPU / 23.26.4+Dec2026CSPU) and migrate legacy PKCS#12 3DES PBE wallets to AES-256 PBES2.',
-  }),
-  'CVE-2025-12383': Object.freeze({
-    id: 'CVE-2025-12383',
-    published: '2025-10',
-    cvss: 8.1,
-    severity: 'HIGH',
-    component: 'Oracle Fleet Patching and Provisioning (FPP) / Grid Infrastructure',
-    affectedVersions: ['19c', '21c', '23ai'],
-    companionCves: [],
-    summary:
-      'Privilege escalation and remote management exposure in Oracle Fleet Patching and Provisioning (FPP) server endpoints.',
-    remediation:
-      'Apply latest Grid Infrastructure RU + Dec 2026 CSPU, isolate FPP management ports to dedicated admin VLANs with mTLS, and disable unused FPP/RHP listeners.',
   }),
   'CVE-2012-1675': Object.freeze({
     id: 'CVE-2012-1675',
@@ -748,22 +737,22 @@ export const ORACLE_CVE_REGISTRY = Object.freeze({
     affectedVersions: ['11g', '12c', '18c', '19c', '21c', '23ai', '26ai'],
     companionCves: ['CVE-2026-127508'],
     summary:
-      '24-year-old pre-authentication RCE in Oracle XML Database (XDB) reachable via HTTPS or TCP :1521 listener using PRESENTATION=HTTP/HTTPS with SESSION=RAW (19.3–19.32, 21.3–21.24, 23.4.0–23.26.3, EOL 11g–18c).',
+      '24-year-old pre-authentication RCE in Oracle XML Database (XDB) reachable via HTTPS or TCP :1521 listener using PRESENTATION=HTTP/HTTPS with SESSION=RAW. Affects 19.3–19.32, 21.3–21.24, 23.4.0–23.26.3, and EOL 11g–18c (already fixed in Oct 2026 RUs 19.33 & 23.26.4; Dec 15 2026 CSPU also fixes companion CVE-2026-127508 on 23.26.4 and CVE-2026-127507 on 21.24).',
     remediation:
-      'Upgrade to 19.33+Dec2026CSPU / 21.24+Dec2026CSPU / 23.26.4+Dec2026CSPU (MOS KB942841), remove XDB HTTP/HTTPS DISPATCHERS, disable DBMS_XDB_CONFIG HTTP/HTTPS ports, and block plaintext :1521.',
+      'Upgrade to 19.33 / 23.26.4 (fixes CVE-2026-127507) + Dec 15 2026 CSPU overlay (fixes 21.24 + CVE-2026-127506/127508 per MOS KB942841), remove XDB HTTP/HTTPS DISPATCHERS, disable DBMS_XDB_CONFIG HTTP/HTTPS ports, and block plaintext :1521.',
   }),
   'CVE-2026-75803': Object.freeze({
     id: 'CVE-2026-75803',
-    published: '2026-10-20',
-    cvss: 9.8,
+    published: '2026-08-25',
+    cvss: 9.1,
     severity: 'CRITICAL',
-    component: 'Oracle Database Server & Client — RDBMS OpenSSL / TLS',
+    component: 'Oracle Database Server & Client — Bundled OpenSSL (ChaCha20-Poly1305 / AES-OCB)',
     affectedVersions: ['19c', '21c', '23ai', '26ai'],
     companionCves: [],
     summary:
-      'Critical OpenSSL/TLS vulnerability affecting both Oracle Database Server (19.3–19.32, 21.3–21.23, 23.4.0–23.26.3) and client-only Instant Client/OCI installations.',
+      'Critical OpenSSL ChaCha20-Poly1305 and AES-OCB empty-ciphertext decryption vulnerability (NVD CVSS 9.1, published Aug 25 2026; addressed in Oracle Oct 2026 CPU) affecting both Oracle Database Server (19.3–19.32, 21.3–21.23, 23.4.0–23.26.3) and client-only Instant Client/OCI installations.',
     remediation:
-      'Patch both database servers and all client/mid-tier Oracle Homes to Oct/Dec 2026 CPU/CSPU (19.33+Dec2026CSPU / 23.26.4+Dec2026CSPU) with next-gen OpenSSL 3.5+ provider.',
+      'Patch both database servers and all client/mid-tier Oracle Homes to Oct/Dec 2026 CPU/CSPU (19.33+Dec2026CSPU / 23.26.4+Dec2026CSPU) with patched OpenSSL 3.5+ provider.',
   }),
   'CVE-2026-101521': Object.freeze({
     id: 'CVE-2026-101521',
@@ -826,9 +815,9 @@ export const ORACLE_CVE_REGISTRY = Object.freeze({
     affectedVersions: ['19c', '21c', '23ai', '26ai'],
     companionCves: ['CVE-2026-45205'],
     summary:
-      'Control-plane compromise in EM Management Pack for GoldenGate (companion: CVE-2026-45205 in GoldenGate Stream Analytics 19.1 / 26.1–26.2).',
+      'Control-plane compromise in EM Management Pack for GoldenGate (13.4.1.0.1–13.5.2.0.6, CVSS 8.0). Note: bundled companion CVE-2026-45205 is a lower-severity third-party Apache Commons Configuration 2.2–2.14 cyclic YAML StackOverflowError DoS (CWE-674, CVSS 5.3 MEDIUM, May 2026) affecting GoldenGate Stream Analytics.',
     remediation:
-      'Apply Oct 2026 CPU to OEM / EM GoldenGate plugin, upgrade to OEM 24ai (24.1+) with TLS 1.3 mTLS, and isolate management VLANs.',
+      'Apply Oct 2026 CPU to OEM / EM GoldenGate plugin, upgrade Apache Commons Configuration >= 2.15.0 in Stream Analytics, upgrade to OEM 24ai (24.1+) with TLS 1.3 mTLS, and isolate management VLANs.',
   }),
   'CVE-2026-101452': Object.freeze({
     id: 'CVE-2026-101452',

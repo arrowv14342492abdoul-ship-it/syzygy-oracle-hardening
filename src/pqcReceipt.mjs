@@ -282,6 +282,11 @@ export function computeMoscaHndlScore(auditOrProbeResult = {}, opts = {}) {
           ? 'MODERATE'
           : 'LOW';
 
+  const planeBreakYears = Object.values(planes)
+    .map((p) => p.firstBreakYear)
+    .filter((y) => typeof y === 'number' && Number.isFinite(y));
+  const firstBreakYear = planeBreakYears.length > 0 ? Math.min(...planeBreakYears) : null;
+
   return {
     formula: 'Delta = (X_shelfLife + Y_migration) - Z_crqcHorizon',
     currentYear,
@@ -289,6 +294,7 @@ export function computeMoscaHndlScore(auditOrProbeResult = {}, opts = {}) {
     crqcHorizonYear,
     crqcHorizonYears: Z,
     maxDeltaYears,
+    firstBreakYear,
     overallRisk,
     mandatoryCutoverDate: `${deadlineYear}-12-31`,
     planes,
@@ -430,9 +436,17 @@ function getMerkleInclusionPath(merkleTree, leafIndex) {
   return pathSteps;
 }
 
+const MAX_MERKLE_PROOF_DEPTH = 64;
+
 function verifyMerkleInclusionPath(leafCommitment, proofSteps, expectedRoot) {
+  if (!Array.isArray(proofSteps) || proofSteps.length > MAX_MERKLE_PROOF_DEPTH) {
+    return false;
+  }
   let acc = leafCommitment;
   for (const step of proofSteps) {
+    if (!step || (step.position !== 'left' && step.position !== 'right') || typeof step.hash !== 'string') {
+      return false;
+    }
     acc =
       step.position === 'left'
         ? computeParentNode(step.hash, acc)
@@ -504,9 +518,25 @@ function verifyWithOpenssl35Cli(opensslBin, publicKeyPem, payloadBuf, sigBuf) {
   }
 }
 
+function loadOrCreatePersistentPem(keyDir, filename, generateFn) {
+  if (!keyDir) return generateFn();
+  fs.mkdirSync(keyDir, { recursive: true, mode: 0o700 });
+  const keyPath = path.join(keyDir, filename);
+  if (fs.existsSync(keyPath)) {
+    return fs.readFileSync(keyPath, 'utf8');
+  }
+  const pem = generateFn();
+  fs.writeFileSync(keyPath, pem, { mode: 0o600 });
+  return pem;
+}
+
 /**
  * Seal an Oracle audit/probe/CBOM JSON artifact into a tamper-evident signed receipt
- * with embedded 4-plane Mosca HNDL scores and salted Merkle commitment tree.
+ * with embedded 4-plane Mosca HNDL scores and a SEPARATE private salted Merkle state
+ * (never embedded inside the shareable `receipt` to eliminate OPSEC leakage).
+ *
+ * Supports caller-supplied persistent signing keys (`opts.primaryPrivateKeyPem`,
+ * `opts.secondaryPrivateKeyPem`, or `opts.keyDir`).
  *
  * @param {object} artifactJson
  * @param {object} [opts]
@@ -522,11 +552,25 @@ export function signReceipt(artifactJson, opts = {}) {
     deterministicSaltSeed: opts.deterministicSaltSeed,
   });
 
+  const isDualPqc = tierInfo.tier === 'tier1-node-native' || tierInfo.tier === 'tier2-openssl35-cli';
+  const expectedSignatureAlgorithms = isDualPqc
+    ? {
+        scheme: 'DUAL-PQC-FIPS204-ML-DSA-87+FIPS205-SLH-DSA-SHAKE-256s',
+        primary: 'ML-DSA-87',
+        secondary: 'SLH-DSA-SHAKE-256s',
+      }
+    : {
+        scheme: 'CLASSICAL-FALLBACK-ED25519+SHA-512||SHA3-512',
+        primary: 'Ed25519',
+        secondary: null,
+      };
+
   const header = {
     version: 3,
     schema: 'https://syzygy-pqc.dev/schemas/oracle-shield-v3/signed-receipt',
     signedAtIso: opts.signedAtIso || new Date().toISOString(),
     signingTier: tierInfo.tier,
+    signatureAlgorithms: expectedSignatureAlgorithms,
     artifactDigest,
     merkleRoot: merkleTree.root,
     leafCount: merkleTree.leafCount,
@@ -539,6 +583,7 @@ export function signReceipt(artifactJson, opts = {}) {
       cvesFlagged: artifactJson?.summary?.cvesFlagged || [],
       moscaOverallRisk: moscaHndl.overallRisk,
       moscaMaxDeltaYears: moscaHndl.maxDeltaYears,
+      moscaFirstBreakYear: moscaHndl.firstBreakYear,
       moscaMandatoryCutoverDate: moscaHndl.mandatoryCutoverDate,
     },
   };
@@ -549,15 +594,25 @@ export function signReceipt(artifactJson, opts = {}) {
   const warnings = [];
 
   if (tierInfo.tier === 'tier1-node-native') {
-    const mlKp = crypto.generateKeyPairSync('ml-dsa-87');
-    const slhKp = crypto.generateKeyPairSync('slh-dsa-shake-256s');
-    const mlSig = crypto.sign(null, signingPayload, mlKp.privateKey);
-    const slhSig = crypto.sign(null, signingPayload, slhKp.privateKey);
-    const mlPubPem = mlKp.publicKey.export({ type: 'spki', format: 'pem' }).toString();
-    const slhPubPem = slhKp.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const mlPrivPem =
+      opts.primaryPrivateKeyPem ||
+      loadOrCreatePersistentPem(opts.keyDir, 'syzygy-ml-dsa-87.priv.pem', () =>
+        crypto.generateKeyPairSync('ml-dsa-87').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+      );
+    const slhPrivPem =
+      opts.secondaryPrivateKeyPem ||
+      loadOrCreatePersistentPem(opts.keyDir, 'syzygy-slh-dsa-256s.priv.pem', () =>
+        crypto.generateKeyPairSync('slh-dsa-shake-256s').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+      );
+    const mlPrivKey = crypto.createPrivateKey(mlPrivPem);
+    const slhPrivKey = crypto.createPrivateKey(slhPrivPem);
+    const mlSig = crypto.sign(null, signingPayload, mlPrivKey);
+    const slhSig = crypto.sign(null, signingPayload, slhPrivKey);
+    const mlPubPem = crypto.createPublicKey(mlPrivKey).export({ type: 'spki', format: 'pem' }).toString();
+    const slhPubPem = crypto.createPublicKey(slhPrivKey).export({ type: 'spki', format: 'pem' }).toString();
 
     signatures = {
-      scheme: 'DUAL-PQC-FIPS204-ML-DSA-87+FIPS205-SLH-DSA-SHAKE-256s',
+      scheme: expectedSignatureAlgorithms.scheme,
       primary: {
         algorithm: 'ML-DSA-87',
         signatureBytes: mlSig.byteLength,
@@ -579,10 +634,25 @@ export function signReceipt(artifactJson, opts = {}) {
       secondaryPublicKeyPem: slhPubPem,
     };
   } else if (tierInfo.tier === 'tier2-openssl35-cli') {
-    const ml = signWithOpenssl35Cli(opensslBin, 'ML-DSA-87', signingPayload);
-    const slh = signWithOpenssl35Cli(opensslBin, 'SLH-DSA-SHAKE-256s', signingPayload);
+    const mlExisting =
+      opts.primaryPrivateKeyPem ||
+      (opts.keyDir && fs.existsSync(path.join(opts.keyDir, 'syzygy-ml-dsa-87.priv.pem'))
+        ? fs.readFileSync(path.join(opts.keyDir, 'syzygy-ml-dsa-87.priv.pem'), 'utf8')
+        : null);
+    const slhExisting =
+      opts.secondaryPrivateKeyPem ||
+      (opts.keyDir && fs.existsSync(path.join(opts.keyDir, 'syzygy-slh-dsa-256s.priv.pem'))
+        ? fs.readFileSync(path.join(opts.keyDir, 'syzygy-slh-dsa-256s.priv.pem'), 'utf8')
+        : null);
+    const ml = signWithOpenssl35Cli(opensslBin, 'ML-DSA-87', signingPayload, mlExisting);
+    const slh = signWithOpenssl35Cli(opensslBin, 'SLH-DSA-SHAKE-256s', signingPayload, slhExisting);
+    if (opts.keyDir) {
+      fs.mkdirSync(opts.keyDir, { recursive: true, mode: 0o700 });
+      if (!mlExisting) fs.writeFileSync(path.join(opts.keyDir, 'syzygy-ml-dsa-87.priv.pem'), ml.privateKeyPem, { mode: 0o600 });
+      if (!slhExisting) fs.writeFileSync(path.join(opts.keyDir, 'syzygy-slh-dsa-256s.priv.pem'), slh.privateKeyPem, { mode: 0o600 });
+    }
     signatures = {
-      scheme: 'DUAL-PQC-FIPS204-ML-DSA-87+FIPS205-SLH-DSA-SHAKE-256s',
+      scheme: expectedSignatureAlgorithms.scheme,
       primary: {
         algorithm: 'ML-DSA-87',
         signatureBytes: ml.signatureBuf.byteLength,
@@ -605,15 +675,20 @@ export function signReceipt(artifactJson, opts = {}) {
     };
   } else {
     // Tier 3: Honest classical Ed25519 + SHA-512||SHA3-512 fallback (NEVER fakes PQC byte sizes!)
-    const edKp = crypto.generateKeyPairSync('ed25519');
-    const edSig = crypto.sign(null, signingPayload, edKp.privateKey);
-    const edPubPem = edKp.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const edPrivPem =
+      opts.primaryPrivateKeyPem ||
+      loadOrCreatePersistentPem(opts.keyDir, 'syzygy-ed25519.priv.pem', () =>
+        crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+      );
+    const edPrivKey = crypto.createPrivateKey(edPrivPem);
+    const edSig = crypto.sign(null, signingPayload, edPrivKey);
+    const edPubPem = crypto.createPublicKey(edPrivKey).export({ type: 'spki', format: 'pem' }).toString();
 
     warnings.push(
       `Host runtime (${process.version}, OpenSSL CLI ${tierInfo.opensslCliVersion || 'unavailable'}) lacks native ML-DSA-87/SLH-DSA-256s; signed honestly with Tier-3 Ed25519 + SHA-512||SHA3-512 fallback. Upgrade to Node >=24.7, OpenSSL >=3.5 CLI, or Studio #154 /api/oracle-shield/seal for Dual-PQC FIPS 204+205 sealing.`
     );
     signatures = {
-      scheme: 'CLASSICAL-FALLBACK-ED25519+SHA-512||SHA3-512',
+      scheme: expectedSignatureAlgorithms.scheme,
       primary: {
         algorithm: 'Ed25519',
         signatureBytes: edSig.byteLength,
@@ -632,6 +707,7 @@ export function signReceipt(artifactJson, opts = {}) {
     };
   }
 
+  // Shareable receipt strictly excludes private Merkle salts & evidence (zero OPSEC leak!)
   const receipt = {
     schema: 'https://syzygy-pqc.dev/schemas/oracle-shield-v3/receipt',
     kid: publicKeyBundle.kid,
@@ -639,12 +715,16 @@ export function signReceipt(artifactJson, opts = {}) {
     header,
     moscaHndl,
     signatures,
-    merklePrivateState: {
-      leafCount: merkleTree.leafCount,
-      root: merkleTree.root,
-      leaves: merkleTree.leaves,
-      levels: merkleTree.levels,
-    },
+  };
+
+  // Kept strictly separate from the shareable receipt (used locally to mint selective-disclosure proofs)
+  const merklePrivateState = {
+    schema: 'https://syzygy-pqc.dev/schemas/oracle-shield-v3/merkle-private-state',
+    kid: publicKeyBundle.kid,
+    leafCount: merkleTree.leafCount,
+    root: merkleTree.root,
+    leaves: merkleTree.leaves,
+    levels: merkleTree.levels,
   };
 
   return {
@@ -664,6 +744,7 @@ export function signReceipt(artifactJson, opts = {}) {
       warnings
     ),
     receipt,
+    merklePrivateState,
     merkleTree,
     publicKeyBundle,
     warnings,
@@ -673,15 +754,41 @@ export function signReceipt(artifactJson, opts = {}) {
 function verifyHeaderSignature(header, signatures, publicKeyBundle, opts = {}) {
   const opensslBin = opts.opensslBin || process.env.SYZYGY_OPENSSL_BIN || 'openssl';
   const payload = Buffer.from(canonicalizeJson(header), 'utf8');
-  const tier = publicKeyBundle?.tier || header?.signingTier;
 
   if (!signatures?.primary?.signatureHex || !publicKeyBundle?.primaryPublicKeyPem) {
     return { primarySigValid: false, secondarySigValid: false, reason: 'MISSING_SIGNATURE_OR_PUBKEY' };
   }
 
+  const headerTier = header?.signingTier;
+  const bundleTier = publicKeyBundle?.tier;
+  if (!headerTier || !bundleTier || headerTier !== bundleTier) {
+    return { primarySigValid: false, secondarySigValid: false, reason: 'SIGNING_TIER_MISMATCH' };
+  }
+
+  // Authenticate declared algorithms inside the signed header (blocks Ed25519 algorithm-downgrade!)
+  const signedAlgs = header?.signatureAlgorithms;
+  if (signedAlgs) {
+    if (
+      signedAlgs.primary !== signatures.primary.algorithm ||
+      signedAlgs.primary !== publicKeyBundle.primaryAlgorithm
+    ) {
+      return { primarySigValid: false, secondarySigValid: false, reason: 'ALGORITHM_DOWNGRADE_OR_MISMATCH' };
+    }
+    const declaredSecondary = signatures.secondary?.algorithm ?? null;
+    if (
+      signedAlgs.secondary !== declaredSecondary ||
+      signedAlgs.secondary !== (publicKeyBundle.secondaryAlgorithm ?? null)
+    ) {
+      return { primarySigValid: false, secondarySigValid: false, reason: 'SECONDARY_ALGORITHM_MISMATCH' };
+    }
+  }
+
   const primaryBuf = Buffer.from(signatures.primary.signatureHex, 'hex');
 
-  if (tier === 'tier3-ed25519-fallback' || signatures.primary.algorithm === 'Ed25519') {
+  if (headerTier === 'tier3-ed25519-fallback') {
+    if (publicKeyBundle.primaryAlgorithm !== 'Ed25519' || signatures.primary.algorithm !== 'Ed25519') {
+      return { primarySigValid: false, secondarySigValid: false, reason: 'TIER3_REQUIRES_ED25519' };
+    }
     try {
       const pubKey = crypto.createPublicKey(publicKeyBundle.primaryPublicKeyPem);
       const ok = crypto.verify(null, payload, pubKey, primaryBuf);
@@ -689,6 +796,20 @@ function verifyHeaderSignature(header, signatures, publicKeyBundle, opts = {}) {
     } catch (err) {
       return { primarySigValid: false, secondarySigValid: false, reason: err.message };
     }
+  }
+
+  if (headerTier !== 'tier1-node-native' && headerTier !== 'tier2-openssl35-cli') {
+    return { primarySigValid: false, secondarySigValid: false, reason: 'UNSUPPORTED_SIGNING_TIER' };
+  }
+
+  // Dual-PQC tiers ALWAYS require both ML-DSA-87 AND SLH-DSA-SHAKE-256s (never downgrade!)
+  if (
+    publicKeyBundle.primaryAlgorithm !== 'ML-DSA-87' ||
+    signatures.primary.algorithm !== 'ML-DSA-87' ||
+    publicKeyBundle.secondaryAlgorithm !== 'SLH-DSA-SHAKE-256s' ||
+    signatures.secondary?.algorithm !== 'SLH-DSA-SHAKE-256s'
+  ) {
+    return { primarySigValid: false, secondarySigValid: false, reason: 'DUAL_PQC_ALGORITHM_REQUIRED' };
   }
 
   if (!signatures.secondary?.signatureHex || !publicKeyBundle.secondaryPublicKeyPem) {
@@ -727,9 +848,17 @@ function verifyHeaderSignature(header, signatures, publicKeyBundle, opts = {}) {
  * Offline verification of a signed receipt against the original artifact JSON and public key bundle.
  */
 export function verifyReceipt(receipt, artifactJson, publicKeyBundle, opts = {}) {
-  if (!receipt?.header || !receipt?.signatures) {
+  if (!receipt?.header || !receipt?.signatures || !publicKeyBundle) {
     return { valid: false, tier: 'unknown', checks: {}, reason: 'MALFORMED_RECEIPT' };
   }
+  const kidMatch = Boolean(receipt.kid && publicKeyBundle.kid && receipt.kid === publicKeyBundle.kid);
+  const tierMatch = Boolean(
+    receipt.tier &&
+      receipt.header.signingTier &&
+      publicKeyBundle.tier &&
+      receipt.tier === receipt.header.signingTier &&
+      receipt.tier === publicKeyBundle.tier
+  );
   const recomputedDigest = dualHashV2(canonicalizeJson(artifactJson), 'SYZ-ORACLE-ARTIFACT-V3');
   const digestMatch =
     recomputedDigest.combinedHex === receipt.header.artifactDigest?.combinedHex &&
@@ -737,21 +866,39 @@ export function verifyReceipt(receipt, artifactJson, publicKeyBundle, opts = {})
     recomputedDigest.sha3_512Hex === receipt.header.artifactDigest?.sha3_512Hex;
 
   const sigCheck = verifyHeaderSignature(receipt.header, receipt.signatures, publicKeyBundle, opts);
-  const merkleRootMatch = receipt.merklePrivateState
-    ? receipt.merklePrivateState.root === receipt.header.merkleRoot
-    : true;
+  const merkleState = opts.merklePrivateState || receipt.merklePrivateState || null;
+  const merkleRootMatch = merkleState ? merkleState.root === receipt.header.merkleRoot : true;
 
-  const valid = Boolean(digestMatch && merkleRootMatch && sigCheck.primarySigValid && sigCheck.secondarySigValid);
+  const valid = Boolean(
+    kidMatch &&
+      tierMatch &&
+      digestMatch &&
+      merkleRootMatch &&
+      sigCheck.primarySigValid &&
+      sigCheck.secondarySigValid
+  );
   return {
     valid,
     tier: receipt.tier,
     checks: {
+      kidMatch,
+      tierMatch,
       digestMatch,
       merkleRootMatch,
       primarySigValid: sigCheck.primarySigValid,
       secondarySigValid: sigCheck.secondarySigValid,
     },
-    reason: valid ? null : !digestMatch ? 'ARTIFACT_DIGEST_MISMATCH' : !merkleRootMatch ? 'MERKLE_ROOT_MISMATCH' : sigCheck.reason,
+    reason: valid
+      ? null
+      : !kidMatch
+        ? 'PUBLIC_KEY_KID_MISMATCH'
+        : !tierMatch
+          ? 'SIGNING_TIER_MISMATCH'
+          : !digestMatch
+            ? 'ARTIFACT_DIGEST_MISMATCH'
+            : !merkleRootMatch
+              ? 'MERKLE_ROOT_MISMATCH'
+              : sigCheck.reason,
   };
 }
 
@@ -761,7 +908,7 @@ export function verifyReceipt(receipt, artifactJson, publicKeyBundle, opts = {})
  * (zero internal IPs, SIDs, hostnames, filenames, or unrelated findings!).
  *
  * @param {object} signedReceipt
- * @param {object} [merkleTreeOverride]
+ * @param {object} [merkleTreeOverride] - Private `merklePrivateState` or `merkleTree` returned by `signReceipt()`
  * @param {object} opts - `{ rules: string[], redactEvidence?: boolean }`
  */
 export function createSelectiveDisclosure(signedReceipt, merkleTreeOverride = null, opts = {}) {
@@ -814,13 +961,14 @@ export function createSelectiveDisclosure(signedReceipt, merkleTreeOverride = nu
 
 /**
  * Offline verifier for OPSEC-safe Selective-Disclosure Merkle Proof Bundles.
- * Proves cryptographically in <2 ms that every disclosed verdict belongs to the
- * untampered signed audit without ever seeing confidential infrastructure details.
+ * Proves cryptographically in <2 ms that every disclosed verdict AND any disclosed
+ * plaintext evidence belongs to the untampered signed audit.
  */
 export function verifySelectiveDisclosure(disclosureBundle, publicKeyBundle, opts = {}) {
   if (
     !disclosureBundle?.header ||
     !disclosureBundle?.signatures ||
+    !publicKeyBundle ||
     !Array.isArray(disclosureBundle?.disclosedLeaves) ||
     disclosureBundle.disclosedLeaves.length === 0
   ) {
@@ -829,7 +977,19 @@ export function verifySelectiveDisclosure(disclosureBundle, publicKeyBundle, opt
       verifiedRules: [],
       rootSignatureValid: false,
       merklePathsValid: false,
+      evidenceDigestsValid: false,
       reason: 'MALFORMED_DISCLOSURE_BUNDLE',
+    };
+  }
+
+  if (!disclosureBundle.kid || !publicKeyBundle.kid || disclosureBundle.kid !== publicKeyBundle.kid) {
+    return {
+      valid: false,
+      verifiedRules: [],
+      rootSignatureValid: false,
+      merklePathsValid: false,
+      evidenceDigestsValid: false,
+      reason: 'PUBLIC_KEY_KID_MISMATCH',
     };
   }
 
@@ -842,9 +1002,23 @@ export function verifySelectiveDisclosure(disclosureBundle, publicKeyBundle, opt
   const rootSignatureValid = Boolean(sigCheck.primarySigValid && sigCheck.secondarySigValid);
 
   let merklePathsValid = true;
+  let evidenceDigestsValid = true;
   const verifiedRules = [];
 
   for (const item of disclosureBundle.disclosedLeaves) {
+    // When plaintext evidence is included (redactEvidence=false), MUST verify commitment digest!
+    let evidenceDigestOk = true;
+    if (item.evidence !== undefined) {
+      const recomputedEvidenceDigest = dualHashV2(
+        String(item.evidence),
+        'SYZ-EVIDENCE-COMMIT'
+      ).combinedHex;
+      evidenceDigestOk = recomputedEvidenceDigest === item.evidenceDigestHex;
+      if (!evidenceDigestOk) {
+        evidenceDigestsValid = false;
+      }
+    }
+
     const commitment = computeLeafCommitment(
       item.ruleId,
       item.verdict,
@@ -865,15 +1039,23 @@ export function verifySelectiveDisclosure(disclosureBundle, publicKeyBundle, opt
       verdict: item.verdict,
       severity: item.severity,
       merkleValid: pathOk,
+      evidenceDigestValid: evidenceDigestOk,
     });
   }
 
-  const valid = rootSignatureValid && merklePathsValid;
+  const valid = rootSignatureValid && merklePathsValid && evidenceDigestsValid;
   return {
     valid,
     verifiedRules,
     rootSignatureValid,
     merklePathsValid,
-    reason: valid ? null : !rootSignatureValid ? sigCheck.reason : 'MERKLE_INCLUSION_PROOF_INVALID',
+    evidenceDigestsValid,
+    reason: valid
+      ? null
+      : !rootSignatureValid
+        ? sigCheck.reason
+        : !evidenceDigestsValid
+          ? 'DISCLOSED_EVIDENCE_DIGEST_MISMATCH'
+          : 'MERKLE_INCLUSION_PROOF_INVALID',
   };
 }

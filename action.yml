@@ -1,5 +1,5 @@
-name: 'Syzygy Oracle Hardening & PQC Audit (v3.0)'
-description: 'Zero-dependency Post-Quantum, Multi-Cloud & AI Oracle Database (11g–26ai) security auditor across 20 topologies, 179 rules, 16 CVEs (incl. Dec 2026 CSPU), 14 compliance frameworks, SARIF 2.1.0 Code Scanning, and CycloneDX 1.6 DB-CBOM with 4-plane Mosca HNDL.'
+name: 'Syzygy Oracle Hardening & PQC Audit (v3.1)'
+description: 'Zero-dependency Post-Quantum, Multi-Cloud & AI Oracle Database (11g–26ai) security auditor across 20 topologies, 179 rules, 15 verified CVEs (incl. Dec 2026 CSPU), 14 compliance frameworks, SARIF 2.1.0 Code Scanning, and strict CycloneDX 1.6 DB-CBOM with 4-plane Mosca HNDL.'
 author: 'Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)'
 branding:
   icon: 'shield'
@@ -61,7 +61,7 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Run Syzygy Oracle Hardening v3.0 Audit (179 Rules) & CycloneDX 1.6 DB-CBOM
+    - name: Run Syzygy Oracle Hardening v3.1 Audit (179 Rules) & Strict CycloneDX 1.6 DB-CBOM
       id: oracle_audit
       shell: bash
       env:
@@ -96,20 +96,25 @@ runs:
           const results = sarif.runs?.[0]?.results || [];
           const crit = results.filter((r) => r.properties?.severity === "CRITICAL").length;
           const high = results.filter((r) => r.properties?.severity === "HIGH").length;
+          const props = cbom.metadata?.properties || cbom.metadata?.component?.properties || [];
+          const propVal = (name, fallback) => {
+            const hit = props.find((p) => p.name === name);
+            return hit ? hit.value : fallback;
+          };
           const out = [
             `sarif_path=${process.argv[1]}`,
             `cbom_path=${process.argv[2]}`,
             `findings_count=${results.length}`,
             `critical_count=${crit}`,
             `high_count=${high}`,
-            `hardening_score=${cbom.syzygyAuditSummary?.hardeningScore ?? 100}`,
-            `pqc_readiness_score=${cbom.syzygyAuditSummary?.quantumReadinessScore ?? 100}`,
+            `hardening_score=${propVal("syzygy:audit:hardeningScore", 100)}`,
+            `pqc_readiness_score=${propVal("syzygy:audit:quantumReadinessScore", 100)}`,
           ].join("\n") + "\n";
           fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
         ' "$INPUT_SARIF" "$INPUT_CBOM"
 
         if [ "$AUDIT_EXIT" -ne 0 ]; then
-          echo "Syzygy Oracle Hardening v3.0 exceeded --fail-on=$INPUT_FAIL_ON threshold (exit $AUDIT_EXIT)."
+          echo "Syzygy Oracle Hardening v3.1 exceeded --fail-on=$INPUT_FAIL_ON threshold (exit $AUDIT_EXIT)."
           exit "$AUDIT_EXIT"
         fi
 
@@ -120,10 +125,10 @@ runs:
         # SYZYGY_W87_STEP_SUMMARY
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           {
-            echo "### SYZYGY Compliance Check — `@syzygy-pqc/oracle-hardening@3.0.0`"
+            echo "### SYZYGY Compliance Check — \`@syzygy-pqc/oracle-hardening@3.1.0\`"
             echo ""
             echo "| Package | License | Pro / Enterprise Suite | Live Portal |"
             echo "| :--- | :---: | :--- | :--- |"
-            echo "| `@syzygy-pqc/oracle-hardening` | Apache-2.0 | SYZ-ORACLE-SHIELD Fleet | [syzygy-pqc.eu](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |"
+            echo "| \`@syzygy-pqc/oracle-hardening\` | Apache-2.0 | SYZ-ORACLE-SHIELD Fleet | [syzygy-pqc.eu](https://syzygy-pqc.eu/?dealroom=commercial&pkg=oracle-hardening&cliff=cnsa2-cra-nis2-jan1&sku=syz-oracle-pqc-starter-mo) |"
           } >> "$GITHUB_STEP_SUMMARY"
         fi

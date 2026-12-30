@@ -55,6 +55,11 @@ import {
   compileRdsCustomMigration,
   auditRansomBreakerV3,
   simulateHardeningBlastRadius,
+  signReceipt,
+  verifyReceipt,
+  createSelectiveDisclosure,
+  verifySelectiveDisclosure,
+  computeMoscaHndlScore,
 } from '../src/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -76,9 +81,9 @@ const ZERO_SYSDBA_TOPOLOGIES = new Set([
 // =============================================================================
 // 1. Canonical Matrix v3.0 (7 Versions, 20 Topologies, 16 CVEs, 14 Frameworks)
 // =============================================================================
-test('Matrix v3.0 exposes 7 Oracle versions with Dec 2026 CSPU baselines and accurate >=23ai CIPHERMODE gating', () => {
+test('Matrix v3.1 exposes 7 Oracle versions with Dec 2026 CSPU baselines and accurate >=23ai CIPHERMODE gating', () => {
   assert.equal(PACKAGE_NAME, '@syzygy-pqc/oracle-hardening');
-  assert.equal(PACKAGE_VERSION, '3.0.0');
+  assert.equal(PACKAGE_VERSION, '3.1.0');
 
   const versionIds = Object.keys(ORACLE_VERSIONS);
   assert.deepEqual(versionIds, ['11g', '12c', '18c', '19c', '21c', '23ai', '26ai']);
@@ -134,14 +139,14 @@ test('Matrix v3.0 exposes exactly 20 production topologies with strict TOPO-GUAR
   assert.equal(DEPLOYMENT_TOPOLOGIES['oci-autonomous'].usesDbmsCloudAdmin, true);
 });
 
-test('Matrix v3.0 registers 16 first-class CVEs and 14 compliance frameworks with exact Lock #3 attribution', () => {
+test('Matrix v3.1 registers 15 verified first-class CVEs (CVE-2025-12383 removed) and 14 compliance frameworks with exact Lock #3 attribution', () => {
   const cveIds = Object.keys(ORACLE_CVE_REGISTRY);
-  assert.equal(cveIds.length, 16);
+  assert.equal(cveIds.length, 15);
+  assert.equal(ORACLE_CVE_REGISTRY['CVE-2025-12383'], undefined);
   for (const cve of [
     'CVE-2026-71100',
     'CVE-2026-114857',
     'CVE-2025-9230',
-    'CVE-2025-12383',
     'CVE-2012-1675',
     'CVE-2026-127506',
     'CVE-2026-127507',
@@ -157,6 +162,11 @@ test('Matrix v3.0 registers 16 first-class CVEs and 14 compliance frameworks wit
   ]) {
     assert.ok(ORACLE_CVE_REGISTRY[cve], `Missing CVE ${cve}`);
   }
+  assert.equal(ORACLE_CVE_REGISTRY['CVE-2026-71100'].cvss, 5.3);
+  assert.equal(ORACLE_CVE_REGISTRY['CVE-2026-71100'].severity, 'MEDIUM');
+  assert.ok(ORACLE_CVE_REGISTRY['CVE-2026-71100'].affectedVersions.includes('26ai'));
+  assert.equal(ORACLE_CVE_REGISTRY['CVE-2026-75803'].cvss, 9.1);
+  assert.equal(ORACLE_CVE_REGISTRY['CVE-2026-75803'].published, '2026-08-25');
   assert.equal(ORACLE_CVE_REGISTRY['CVE-2026-127506'].cvss, 9.9);
   assert.equal(ORACLE_CVE_REGISTRY['CVE-2026-127507'].cvss, 9.8);
   assert.match(ORACLE_CVE_REGISTRY['CVE-2026-127505'].component, /ADBS|Docker/i);
@@ -361,20 +371,24 @@ test('SARIF 2.1.0 (179 rules) and CycloneDX 1.6 DB-CBOM (4-plane Mosca HNDL) con
   const sarif = formatSarif210(result);
   assert.equal(sarif.$schema, 'https://json.schemastore.org/sarif-2.1.0.json');
   assert.equal(sarif.version, '2.1.0');
-  assert.equal(sarif.runs[0].tool.driver.version, '3.0.0');
+  assert.equal(sarif.runs[0].tool.driver.version, '3.1.0');
   assert.equal(sarif.runs[0].tool.driver.rules.length, 179);
 
   const cbom = formatCycloneDx16Cbom(result, { shelfLifeYears: 10, crqcHorizonYear: 2033 });
   assert.equal(cbom.bomFormat, 'CycloneDX');
   assert.equal(cbom.specVersion, '1.6');
+  assert.equal('syzygyAuditSummary' in cbom, false, 'Strict CycloneDX 1.6 root must NOT have non-schema syzygyAuditSummary');
   assert.ok(cbom.components.length >= 2);
-  assert.ok(cbom.syzygyAuditSummary.moscaHndl);
-  assert.ok(typeof cbom.syzygyAuditSummary.moscaHndl.maxDeltaYears === 'number');
+  const props = new Map((cbom.metadata.properties || []).map((p) => [p.name, p.value]));
+  assert.ok(Number(props.get('syzygy:mosca:deficitYears')) > 0, 'Vulnerable 19c must emit positive Mosca HNDL deficitYears');
+  assert.equal(props.get('syzygy:mosca:firstBreakYear'), '2033');
 
   const text = formatTextReport(result);
   const md = formatMarkdownReport(result);
-  assert.match(text, /3\.0\.0/);
-  assert.match(md, /3\.0\.0/);
+  assert.match(text, /3\.1\.0/);
+  assert.match(md, /3\.1\.0/);
+  assert.match(text, /Delta=\+\d/);
+  assert.match(md, /Deficit: `\+\d/);
 });
 
 // =============================================================================
@@ -634,7 +648,7 @@ test('CLI executes all 17 canonical subcommands + key aliases with uniform exit 
 
   // 0. --version & --help & list-rules (179 rules)
   const verOut = execFileSync(process.execPath, [CLI_PATH, '--version'], { encoding: 'utf8' });
-  assert.match(verOut, /@syzygy-pqc\/oracle-hardening v3\.0\.0/);
+  assert.match(verOut, /@syzygy-pqc\/oracle-hardening v3\.1\.0/);
   const helpOut = execFileSync(process.execPath, [CLI_PATH, '--help'], { encoding: 'utf8' });
   assert.match(helpOut, /179 Rules/);
   const rulesOut = execFileSync(process.execPath, [CLI_PATH, 'list-rules'], { encoding: 'utf8' });
@@ -746,12 +760,13 @@ test('CLI executes all 17 canonical subcommands + key aliases with uniform exit 
 // =============================================================================
 // 8. Package Hygiene, Zero Dependencies, Attribution & `npm pack --dry-run`
 // =============================================================================
-test('Package v3.0.0 enforces zero dependencies, zero external imports, standalone attribution & clean npm pack --dry-run', () => {
+test('Package v3.1.0 enforces zero dependencies, zero external imports, standalone attribution & clean npm pack --dry-run', () => {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkgJson.name, '@syzygy-pqc/oracle-hardening');
-  assert.equal(pkgJson.version, '3.0.0');
+  assert.equal(pkgJson.version, '3.1.0');
   assert.equal(pkgJson.license, 'Apache-2.0');
   assert.deepEqual(pkgJson.dependencies, {});
+  assert.equal(pkgJson.engines.node, '>=22.0.0');
   assert.equal(
     pkgJson.author,
     'Syzygy Holdings B.V. (Standalone EU Entity) & Syzygy Defense, Inc. (Standalone US Entity)'
@@ -786,7 +801,7 @@ test('Package v3.0.0 enforces zero dependencies, zero external imports, standalo
   });
   const parsedPack = JSON.parse(packOut);
   const packMeta = Array.isArray(parsedPack) ? parsedPack[0] : Object.values(parsedPack)[0];
-  assert.equal(packMeta.version, '3.0.0');
+  assert.equal(packMeta.version, '3.1.0');
   const packedPaths = new Set(packMeta.files.map((f) => f.path));
   assert.ok(packedPaths.has('bin/syzygy-oracle-hardening.mjs'));
   assert.ok(packedPaths.has('src/index.mjs'));
@@ -799,5 +814,223 @@ test('Package v3.0.0 enforces zero dependencies, zero external imports, standalo
   assert.ok(packedPaths.has('src/parityFence.mjs'));
   for (const p of packedPaths) {
     assert.doesNotMatch(p, /\.(?:env|pem|key|p12|sso|bak|tmp)$/i, `Sensitive/temp file packaged: ${p}`);
+  }
+});
+
+// =============================================================================
+// 9. Wave 89 Adversarial Security, CVE Accuracy, Schema & Parser Hardening Suite
+// =============================================================================
+
+test('W89-01: Misattributed Eclipse Jersey CVE-2025-12383 is absent from registry & all 179 rules', () => {
+  assert.equal(ORACLE_CVE_REGISTRY['CVE-2025-12383'], undefined);
+  for (const rule of AUDIT_RULES) {
+    assert.equal((rule.cves || []).includes('CVE-2025-12383'), false, `${rule.id} must not cite CVE-2025-12383`);
+  }
+});
+
+test('W89-02: CVE-2026-71100 accurately carries CVSS 5.3 MEDIUM & covers Oracle 26ai', () => {
+  const cve = ORACLE_CVE_REGISTRY['CVE-2026-71100'];
+  assert.equal(cve.cvss, 5.3);
+  assert.equal(cve.severity, 'MEDIUM');
+  assert.deepEqual(cve.affectedVersions, ['19c', '21c', '23ai', '26ai']);
+  const net6 = AUDIT_RULES.find((r) => r.id === 'ORCL-NET-006');
+  assert.equal(net6.severity, 'MEDIUM');
+});
+
+test('W89-03: CVE-2026-75803 accurately carries NVD CVSS 9.1 & Aug 25 2026 date', () => {
+  const cve = ORACLE_CVE_REGISTRY['CVE-2026-75803'];
+  assert.equal(cve.cvss, 9.1);
+  assert.equal(cve.published, '2026-08-25');
+  assert.match(cve.component, /ChaCha20-Poly1305|OpenSSL/i);
+});
+
+test('W89-04: CVE-2026-45205 companion accurately labeled as Apache Commons Configuration CVSS 5.3 DoS', () => {
+  const gg = ORACLE_CVE_REGISTRY['CVE-2026-91517'];
+  assert.ok(gg.companionCves.includes('CVE-2026-45205'));
+  assert.match(gg.summary, /Apache Commons Configuration/i);
+  assert.match(gg.summary, /5\.3/);
+});
+
+test('W89-05: CVE-2026-127507 (Oracle24Shell) accurately notes Oct 2026 RUs 19.33 / 23.26.4 already fixed it', () => {
+  assert.match(ORACLE_CVE_REGISTRY['CVE-2026-127507'].summary, /already fixed in Oct 2026 RUs 19\.33 & 23\.26\.4/i);
+  assert.match(ORACLE_VERSIONS['19c'].pqcMitigationStrategy, /19\.33 \(already fixes CVE-2026-127507/i);
+  assert.match(ORACLE_VERSIONS['23ai'].pqcMitigationStrategy, /23\.26\.4 \(already fixes CVE-2026-127507/i);
+});
+
+test('W89-06: Mosca HNDL reporters emit real positive maxDeltaYears & earliest firstBreakYear (never 0y/N/A on vulnerable DB)', () => {
+  const vuln = auditFiles(
+    { 'sqlnet.ora': 'SSL_VERSION = 1.2\nSQLNET.ENCRYPTION_TYPES_SERVER = (AES128)\nSQLNET.ALLOWED_LOGON_VERSION_SERVER = 8\n' },
+    { version: '19c', topology: 'onprem-linux' }
+  );
+  const mosca = computeMoscaHndlScore(vuln);
+  assert.ok(mosca.maxDeltaYears > 0);
+  assert.equal(mosca.firstBreakYear, 2033);
+  const txt = formatTextReport(vuln);
+  const md = formatMarkdownReport(vuln);
+  const cbom = formatCycloneDx16Cbom(vuln);
+  assert.match(txt, new RegExp(`Delta=\\+${mosca.maxDeltaYears}y`));
+  assert.match(txt, /First Break: 2033/);
+  assert.match(md, new RegExp(`Deficit: \`\\+${mosca.maxDeltaYears}y\``));
+  const props = new Map(cbom.metadata.properties.map((p) => [p.name, p.value]));
+  assert.equal(props.get('syzygy:mosca:deficitYears'), String(mosca.maxDeltaYears));
+  assert.equal(props.get('syzygy:mosca:firstBreakYear'), '2033');
+});
+
+test('W89-07: Strict CycloneDX 1.6 DB-CBOM omits non-schema root keys and resolves protocol cipherSuite bom-refs', () => {
+  const vuln = auditFiles(
+    {
+      'sqlnet.ora': 'TLS_VERSION = 1.3\nTLS_CIPHER_SUITES = (TLS_AES_256_GCM_SHA384)\nTLS_KEY_EXCHANGE_GROUPS = (hybrid,ml-kem)\n',
+    },
+    { version: '26ai', topology: 'onprem-linux' }
+  );
+  const cbom = formatCycloneDx16Cbom(vuln);
+  const allowedRootKeys = new Set([
+    '$schema', 'bomFormat', 'specVersion', 'serialNumber', 'version', 'metadata', 'components', 'vulnerabilities',
+  ]);
+  for (const key of Object.keys(cbom)) {
+    assert.ok(allowedRootKeys.has(key), `Non-CycloneDX-1.6 root key emitted: ${key}`);
+  }
+  const compRefs = new Set(cbom.components.map((c) => c['bom-ref']));
+  for (const comp of cbom.components) {
+    const suites = comp.cryptoProperties?.protocolProperties?.cipherSuites || [];
+    for (const cs of suites) {
+      for (const algRef of cs.algorithms || []) {
+        assert.ok(compRefs.has(algRef), `Protocol cipherSuite algorithm "${algRef}" is not a valid component bom-ref`);
+      }
+    }
+  }
+});
+
+test('W89-08: SARIF 2.1.0 omits ruleIndex for unknown/custom ruleIds instead of falsely indexing rule 0', () => {
+  const sarif = formatSarif210({
+    findings: [
+      { ruleId: 'ORCL-PQC-001', severity: 'CRITICAL', title: 'Known', file: 'sqlnet.ora', line: 1, evidence: 'x' },
+      { ruleId: 'CUSTOM-EXTERNAL-999', severity: 'HIGH', title: 'Custom', file: 'custom.ora', line: 2, evidence: 'y' },
+    ],
+  });
+  assert.equal(sarif.runs[0].results[0].ruleIndex, 0);
+  assert.equal('ruleIndex' in sarif.runs[0].results[1], false, 'Unknown SARIF ruleId must omit ruleIndex');
+});
+
+test('W89-09: SQL string literals do not trigger false positives (SELECT \'GRANT DBA TO PUBLIC\' FROM DUAL)', () => {
+  const res = auditFiles(
+    {
+      'init.sql': [
+        '-- GRANT DBA TO PUBLIC;',
+        '/* GRANT ANY PRIVILEGE TO SCOTT; */',
+        "SELECT 'GRANT DBA TO PUBLIC' AS doc_example FROM DUAL;",
+        "SELECT 'It''s GRANT DBA TO PUBLIC inside escaped literal' FROM DUAL;",
+      ].join('\n'),
+    },
+    { version: '26ai', topology: 'onprem-linux' }
+  );
+  assert.equal(res.findings.some((f) => f.ruleId === 'ORCL-AUTH-009'), false);
+});
+
+test('W89-10: Hash comments in .txt and extensionless pfiles do not trigger false positives', () => {
+  const res = auditFiles(
+    {
+      'pfile.txt': '# SSL_VERSION = 1.0\n# SQLNET.ALLOWED_LOGON_VERSION_SERVER = 8\n',
+      'initORCL': '# SSL_VERSION = 1.0\n# SQLNET.ENCRYPTION_TYPES_SERVER = (3DES168)\n',
+    },
+    { version: '26ai', topology: 'onprem-linux' }
+  );
+  assert.equal(res.findings.length, 0, `Unexpected FPs in commented pfiles: ${JSON.stringify(res.findings)}`);
+});
+
+test('W89-11: Selective-disclosure rejects tampered plaintext evidence when redactEvidence=false', () => {
+  const vuln = auditFiles(
+    { 'sqlnet.ora': 'SSL_VERSION = 1.2\n' },
+    { version: '19c', topology: 'onprem-linux' }
+  );
+  const signed = signReceipt(vuln, { forceTier3: true });
+  const ruleId = signed.merklePrivateState.leaves[0].ruleId;
+  const proof = createSelectiveDisclosure(signed.receipt, signed.merklePrivateState, {
+    rules: [ruleId],
+    redactEvidence: false,
+  });
+  assert.equal(verifySelectiveDisclosure(proof, signed.publicKeyBundle).valid, true);
+  const tampered = structuredClone(proof);
+  tampered.disclosedLeaves[0].evidence = 'FORGED_EVIDENCE_PAYLOAD';
+  const vfy = verifySelectiveDisclosure(tampered, signed.publicKeyBundle);
+  assert.equal(vfy.valid, false);
+  assert.equal(vfy.reason, 'DISCLOSED_EVIDENCE_DIGEST_MISMATCH');
+});
+
+test('W89-12: Shareable receipt strictly excludes merklePrivateState (zero OPSEC leak)', () => {
+  const vuln = auditFiles({ 'sqlnet.ora': 'SSL_VERSION = 1.2\n' }, { version: '19c', topology: 'onprem-linux' });
+  const signed = signReceipt(vuln, { forceTier3: true });
+  assert.equal('merklePrivateState' in signed.receipt, false);
+  assert.ok(signed.merklePrivateState && Array.isArray(signed.merklePrivateState.leaves));
+});
+
+test('W89-13: verifyReceipt & verifySelectiveDisclosure reject mismatched publicKeyBundle.kid', () => {
+  const vuln = auditFiles({ 'sqlnet.ora': 'SSL_VERSION = 1.2\n' }, { version: '19c', topology: 'onprem-linux' });
+  const signed = signReceipt(vuln, { forceTier3: true });
+  const wrongKidBundle = { ...signed.publicKeyBundle, kid: 'syz-forged-kid-0000' };
+  const v1 = verifyReceipt(signed.receipt, vuln, wrongKidBundle);
+  assert.equal(v1.valid, false);
+  assert.equal(v1.reason, 'PUBLIC_KEY_KID_MISMATCH');
+  const disc = createSelectiveDisclosure(signed.receipt, signed.merklePrivateState, {
+    rules: [signed.merklePrivateState.leaves[0].ruleId],
+  });
+  const v2 = verifySelectiveDisclosure(disc, wrongKidBundle);
+  assert.equal(v2.valid, false);
+  assert.equal(v2.reason, 'PUBLIC_KEY_KID_MISMATCH');
+});
+
+test('W89-14: verifyHeaderSignature blocks Ed25519 algorithm-downgrade attack against Dual-PQC header', () => {
+  const vuln = auditFiles({ 'sqlnet.ora': 'SSL_VERSION = 1.2\n' }, { version: '19c', topology: 'onprem-linux' });
+  const signed = signReceipt(vuln, { forceTier3: true });
+  // Simulate attacker claiming a Dual-PQC bundle/header while trying to sneak Ed25519 in signatures.primary.algorithm
+  const downgradedReceipt = structuredClone(signed.receipt);
+  downgradedReceipt.tier = 'tier1-node-native';
+  downgradedReceipt.header.signingTier = 'tier1-node-native';
+  downgradedReceipt.header.signatureAlgorithms = {
+    scheme: 'DUAL-PQC-FIPS204-ML-DSA-87+FIPS205-SLH-DSA-SHAKE-256s',
+    primary: 'ML-DSA-87',
+    secondary: 'SLH-DSA-SHAKE-256s',
+  };
+  downgradedReceipt.signatures.primary.algorithm = 'Ed25519';
+  const forgedBundle = {
+    ...signed.publicKeyBundle,
+    tier: 'tier1-node-native',
+    primaryAlgorithm: 'ML-DSA-87',
+    secondaryAlgorithm: 'SLH-DSA-SHAKE-256s',
+  };
+  const vfy = verifyReceipt(downgradedReceipt, vuln, forgedBundle);
+  assert.equal(vfy.valid, false);
+  assert.equal(vfy.reason, 'ALGORITHM_DOWNGRADE_OR_MISMATCH');
+});
+
+test('W89-15: signReceipt supports persistent signing keys via keyDir across repeated signings', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syz-orcl-keydir-'));
+  try {
+    const vuln = auditFiles({ 'sqlnet.ora': 'SSL_VERSION = 1.2\n' }, { version: '19c', topology: 'onprem-linux' });
+    const s1 = signReceipt(vuln, { forceTier3: true, keyDir: tmpDir });
+    const s2 = signReceipt(vuln, { forceTier3: true, keyDir: tmpDir });
+    assert.equal(s1.publicKeyBundle.kid, s2.publicKeyBundle.kid, 'Persistent keyDir must reuse identical signing key');
+    assert.equal(s1.publicKeyBundle.primaryPublicKeyPem, s2.publicKeyBundle.primaryPublicKeyPem);
+    assert.equal(verifyReceipt(s2.receipt, vuln, s1.publicKeyBundle).valid, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('W89-16: CLI --format json suppresses PLG banner noise on stderr and emits pure parseable JSON', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syz-orcl-cli-json-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'sqlnet.ora'), 'SSL_VERSION = 1.2\n', 'utf8');
+    const proc = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'audit', tmpDir, '--version', '19c', '--format', 'json', '--fail-on', 'none'],
+      { encoding: 'utf8' }
+    );
+    assert.equal(proc.status, 0);
+    const parsed = JSON.parse(proc.stdout);
+    assert.ok(Array.isArray(parsed.findings) && parsed.findings.length > 0);
+    assert.equal(proc.stderr.trim(), '', `Expected clean stderr in --format json mode, got: ${proc.stderr}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
